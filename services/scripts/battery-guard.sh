@@ -240,8 +240,17 @@ gauge_poll() {
     fi
     f=$(cat "$GAUGE/charge_full" 2>/dev/null || echo "")
     if [ -n "$f" ] && [ "$f" != "$g_fcc_last" ]; then
-        mkdir -p "${FCC_SAVE%/*}" && echo "$f" > "$FCC_SAVE"
-        [ -n "$g_fcc_last" ] && log "gauge: charge_full ${g_fcc_last} -> ${f} uAh (saved)"
+        # Persist only a capacity the gauge learned (or was given), never the
+        # driver's built-in default: a saved default would override a better
+        # default shipped later (2026-10-24: a stale 2600 mAh replaced 4050).
+        d=$(cat /sys/module/mt6351_gauge/parameters/fcc_mah 2>/dev/null || echo 0)
+        if [ "$f" = "$((d * 1000))" ]; then
+            rm -f "$FCC_SAVE"
+            [ -n "$g_fcc_last" ] && log "gauge: charge_full ${g_fcc_last} -> ${f} uAh (driver default, not saved)"
+        else
+            mkdir -p "${FCC_SAVE%/*}" && echo "$f" > "$FCC_SAVE"
+            [ -n "$g_fcc_last" ] && log "gauge: charge_full ${g_fcc_last} -> ${f} uAh (saved)"
+        fi
         g_fcc_last=$f
     fi
 
