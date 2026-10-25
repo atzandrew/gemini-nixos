@@ -170,7 +170,7 @@ MODULE_PARM_DESC(ldo_lp_mode, "1 = SW LP forced around each SPM sleep, 2 = HW LP
 
 static uint pmic_misc;
 module_param(pmic_misc, uint, 0644);
-MODULE_PARM_DESC(pmic_misc, "mode 1: stock suspend-entry PMIC bits for the loop, bitmask: 1 OSC_SEL_HW_MODE, 2 VGPU buck low-IQ (power test)");
+MODULE_PARM_DESC(pmic_misc, "mode 1: stock suspend-entry PMIC bits for the loop, bitmask: 1 OSC_SEL_HW_MODE, 2 VGPU buck low-IQ, 4 STRUP DIG_IO_PG_FORCE, 8 VIO18 PG monitor off (stock __spm_pmic_pg_force_on: 0xc)");
 
 /*
  * DRAM self-refresh hunt (2026-10-22, docs/spm-sleep.md "Vcore DVS table"): stock
@@ -810,10 +810,14 @@ static void ldo_lp_log(void)
  * Stock suspend entry (mt_spm_sleep.c spm_suspend_pre_process, set while
  * still awake): __spm_pmic_low_iq_mode(1) = VGPU_ANA_CON7 bit1, and
  * spm_pmic_power_mode(SUSPEND) -> spm_pmic_set_osc_mode(HW) = TOP_CON
- * bit6. Set before the loop, saved values restored after it.
+ * bit6; __spm_pmic_pg_force_on() = STRUP_CON4 bit15 (DIG_IO_PG_FORCE) and
+ * STRUP_CON6 bit9 (RG_STRUP_VIO18_PG_ENB, VIO18 power-good monitor off).
+ * Set before the loop, saved values restored after it (stock
+ * spm_suspend_post_process clears the PG bits and low-IQ on resume).
  */
 static const struct { const char *name; u16 adr; u16 bit; } misc_bit[] = {
 	{ "OSC_SEL_HW_MODE", 0x0204, BIT(6) }, { "VGPU_LOWIQ", 0x0470, BIT(1) },
+	{ "DIG_IO_PG_FORCE", 0x0008, BIT(15) }, { "VIO18_PG_ENB", 0x000c, BIT(9) },
 };
 static u32 misc_saved[ARRAY_SIZE(misc_bit)];
 static u32 misc_done;
