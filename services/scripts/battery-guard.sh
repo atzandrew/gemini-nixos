@@ -68,6 +68,13 @@
 #   the device off. The guard now adds |current_avg| x GAUGE_R_MOHM (250,
 #   a bit under the measured 0.28 Ohm so it errs towards shutting down)
 #   before comparing; the raw 3.1 V floor still protects the cell.
+#   [2026-12-04] The current used is current_now, read right after
+#   voltage_now (both are fresh readings of the same moment); current_avg
+#   is a slope over the previous poll window and, on the first poll after
+#   an unplug, still says "charging" (a 3225 mV loaded reading at 38 %
+#   then counted as critical, one sample from a false poweroff). The
+#   "0 % and low" rule also uses the compensated voltage, and the first
+#   on-battery poll after the charger goes away never counts as a strike.
 # Also persists the gauge's learned charge_full to
 # /var/lib/gemini-gauge/charge_full and restores it when the gauge appears.
 # NOTE (G1): systemctl poweroff does not yet truly power the unit off
@@ -107,6 +114,7 @@ g_seen=0
 g_fcc_last=""
 g_dis_since=0
 g_low_hits=0
+g_was_online=0
 CAP=?
 SRC=bq
 # Charger input limit (uA). The BQ25896 falls back to 500 mA whenever it
@@ -259,7 +267,8 @@ gauge_poll() {
     gst=$(cat "$GAUGE/status" 2>/dev/null || echo Unknown)
     CAP=$(cat "$GAUGE/capacity" 2>/dev/null || echo "?")
     v=$(cat "$GAUGE/voltage_now" 2>/dev/null || echo "")
-    IBAT=$(cat "$GAUGE/current_avg" 2>/dev/null || echo "?")
+    IBAT=$(cat "$GAUGE/current_now" 2>/dev/null || echo "")
+    case "$IBAT" in (*[!0-9-]*|''|-) IBAT=$(cat "$GAUGE/current_avg" 2>/dev/null || echo "?") ;; esac
     STATUS=$gst
     case "$v" in (*[!0-9]*|'') VBAT_MV=? ;; (*) VBAT_MV=$((v / 1000)) ;; esac
     case "$CAP" in (*[!0-9]*|'') CAP=? ;; esac
@@ -274,6 +283,7 @@ gauge_poll() {
 
     if [ "$ONLINE" = 1 ]; then
         crit_strikes=0
+        g_was_online=1
         if [ "$gst" = Discharging ]; then
             # brief dips under a load spike are normal; complain after 2 min
             [ "$g_dis_since" -eq 0 ] && g_dis_since=$t
@@ -287,13 +297,17 @@ gauge_poll() {
         return
     fi
 
+    # First poll after the charger went away: the gauge's readings straddle
+    # the unplug, so this sample never counts as a strike.
+    g_grace=$g_was_online
+    g_was_online=0
     if [ "$VBAT_MV" = "?" ] || [ "$VBAT_MV" -lt 2500 ]; then
         GUARD=READERR
         alert ERROR "gauge VBAT read failed (${v:-empty}) — capacity ${CAP}%"
-        [ "$CAP" = 0 ] || return
+        [ "$CAP" = 0 ] && [ "$g_grace" = 0 ] || return
         crit_strikes=$((crit_strikes + 1))
     fi
-    # IR-compensated cell voltage: current_avg is uA, + = charging
+    # IR-compensated cell voltage: IBAT is uA (current_now), + = charging
     VCOMP_MV=$VBAT_MV
     case "$VBAT_MV:$IBAT" in
         ([0-9]*:-[0-9]*) VCOMP_MV=$((VBAT_MV + (-IBAT / 1000) * G_R_MOHM / 1000)) ;;
@@ -301,7 +315,11 @@ gauge_poll() {
     if [ "$VBAT_MV" = "?" ] || [ "$VBAT_MV" -lt 2500 ]; then
         :	# handled above
     elif [ "$VCOMP_MV" -lt "$G_CRIT_MV" ] || [ "$VBAT_MV" -lt "$G_FLOOR_MV" ] ||
-         { [ "$CAP" = 0 ] && [ "$VBAT_MV" -lt "$G_CAP0_MV" ]; }; then
+         { [ "$CAP" = 0 ] && [ "$VCOMP_MV" -lt "$G_CAP0_MV" ]; }; then
+        if [ "$g_grace" = 1 ]; then
+            log "critical-looking sample right after unplug ignored: ${CAP}%, ${VBAT_MV} mV (${VCOMP_MV} mV compensated, I ${IBAT} uA)"
+            return
+        fi
         crit_strikes=$((crit_strikes + 1))
     else
         crit_strikes=0
