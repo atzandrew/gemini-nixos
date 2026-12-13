@@ -329,6 +329,7 @@ struct geminipda_drm_device {
 	int panel_state;	/* PANEL_ON / PANEL_OFF / PANEL_FAILED */
 	bool panel_abort;	/* set by the guard timer */
 	bool panel_resume_on;	/* suspend switched it off: switch on in resume */
+	int panel_kind;		/* PANEL_SSD2092 / PANEL_NT36672 (LK lcm name) */
 	void __iomem *dsi;
 	struct regmap *mmsys;
 	struct i2c_client *bias;
@@ -874,6 +875,7 @@ static void geminipda_drm_ovl_l0(struct geminipda_drm_device *sdev, bool on)
  * panel@0 node's panel_pins state (reset/ENP low) must never be applied.
  */
 #include "geminipda-ssd2092-init.h"
+#include "geminipda-nt36672-init.h"
 
 #define DSI_START		0x000
 #define DSI_START_RUN		BIT(0)
@@ -888,12 +890,46 @@ static void geminipda_drm_ovl_l0(struct geminipda_drm_device *sdev, bool on)
 #define DSI_VM_CMD_DATA		0x134	/* 0x134-0x143 only: 16 bytes (vendor data[4]) */
 #define VM_CMD_MAX_LEN		16	/* 0x144 is DSI_CKSM_OUT: never write past */
 #define MMSYS_LCM_RST_B		0x150	/* bit 0: 1 = reset released */
+/* command mode: command queue and reads (vendor ddp_dsi.c) */
+#define DSI_INTSTA_RD_RDY	BIT(0)
+#define DSI_INTSTA_CMD_DONE	BIT(1)
+#define DSI_INTSTA_BUSY		BIT(31)
+#define DSI_CMDQ_SIZE		0x060
+#define DSI_RX_DATA0		0x074	/* RX_DATA0..3: 0x74..0x80 */
+#define DSI_RACK		0x084	/* bit 0: ack the read */
+#define DSI_CMDQ0		0x200
 #define LCD_BIAS_VPOS		0x00
 #define LCD_BIAS_VNEG		0x01
 #define LCD_BIAS_MAX		0x14	/* 4.0 V + 0.1 V * n -> 6.0 V; refuse above */
 
 enum { PANEL_ON, PANEL_OFF, PANEL_FAILED };
 static const char * const panel_state_names[] = { "on", "off", "failed" };
+
+/*
+ * Panel variant, from the lcm name LK passes in atag,videolfb: the Gemini
+ * ships with either the Solomon SSD2092 (aeon_ssd2092_fhd_dsi_solomon) or
+ * the Novatek NT36672 TDDI (aeon_nt36672_fhd_dsi_vdo_x600_xinli).
+ *
+ * NT36672 (2026-12-14): LK leaves DSI0 in burst video mode (MODE 3).  All panel commands go
+ * through the DSI command queue inside a command-mode window (video stopped,
+ * MODE 0), as the vendor does - never through VM_CMD:
+ *   off: backlight off; window: 0x28, 50 ms, 0x10, 120 ms; video back;
+ *        10 ms; ENN low, ENP low (stock leaves the reset released)
+ *   on:  window: RESET low, ENP/ENN high, 20 ms, VPOS/VNEG (read back),
+ *        RESET 1/10/0/10/1/20 ms, the full 183-packet stock table (17-byte
+ *        gamma included), 11 + 120 ms, 29 + 10 ms; then the GATE: 0x0A must
+ *        be 0x9C and registers read back from pages 0x20/0x21/0x24/0x25 must
+ *        hold the table's values, else the safe state at once (reset held,
+ *        bias off) - all before the window closes, so a wrongly initialised
+ *        panel is never shown and never left biased.
+ * The panel loses its registers with the bias, and this module needs the
+ * vendor gamma (17-byte packets), so neither a wake-only path nor the
+ * 16-byte VM_CMD slot works: both bring it up white.
+ * panel_suspend acts on the NT36672 only with nt36672_suspend=1 too; the
+ * "panel" parameter works either way.
+ */
+enum { PANEL_SSD2092, PANEL_NT36672 };
+static const char * const panel_kind_names[] = { "ssd2092", "nt36672" };
 
 static DEFINE_MUTEX(panel_lock);
 static struct geminipda_drm_device *panel_sdev;	/* under panel_lock */
@@ -902,6 +938,12 @@ static bool panel_suspend;
 module_param(panel_suspend, bool, 0644);
 MODULE_PARM_DESC(panel_suspend,
 	"Stock panel off in system suspend, full re-init in resume (default off until tested)");
+
+/* NT36672: panel_suspend applies to it only when this is set as well */
+static bool nt36672_suspend;
+module_param(nt36672_suspend, bool, 0644);
+MODULE_PARM_DESC(nt36672_suspend,
+	"NT36672: let panel_suspend switch the panel off/on in system suspend (default off)");
 
 static unsigned int panel_guard_ms = 6000;
 module_param(panel_guard_ms, uint, 0644);
@@ -946,10 +988,13 @@ static void geminipda_panel_reset(struct geminipda_drm_device *sdev, bool releas
 	regmap_update_bits(sdev->mmsys, MMSYS_LCM_RST_B, BIT(0), release ? 1 : 0);
 }
 
-/* LK's DSI0 state: running, sync-pulse video, VM_CMD slot enabled. */
+/* LK's DSI0 state: running, its video mode, VM_CMD slot enabled. */
 static bool geminipda_panel_dsi_ready(struct geminipda_drm_device *sdev)
 {
-	return readl(sdev->dsi + DSI_MODE_CTRL) == 1 &&
+	/* SSD2092: sync-pulse video (1); NT36672: burst video (3) */
+	u32 mode = sdev->panel_kind == PANEL_NT36672 ? 3 : 1;
+
+	return readl(sdev->dsi + DSI_MODE_CTRL) == mode &&
 	       (readl(sdev->dsi + DSI_START) & DSI_START_RUN) &&
 	       (readl(sdev->dsi + DSI_VM_CMD_CON) & VM_CMD_EN_VFP) == VM_CMD_EN_VFP;
 }
@@ -1012,6 +1057,9 @@ static int geminipda_panel_send1(struct geminipda_drm_device *sdev, u8 cmd)
 	return geminipda_panel_send(sdev, &cmd, 1);
 }
 
+static int geminipda_nt_off(struct geminipda_drm_device *sdev);
+static int geminipda_nt_on(struct geminipda_drm_device *sdev);
+
 /* Stock lcm_suspend. Always ends in the safe state. Under panel_lock. */
 static int geminipda_panel_off(struct geminipda_drm_device *sdev)
 {
@@ -1020,6 +1068,8 @@ static int geminipda_panel_off(struct geminipda_drm_device *sdev)
 
 	if (sdev->panel_state != PANEL_ON)
 		return 0;	/* OFF/FAILED: already in the safe state */
+	if (sdev->panel_kind == PANEL_NT36672)
+		return geminipda_nt_off(sdev);
 
 	geminipda_drm_set_backlight(false);
 	WRITE_ONCE(sdev->panel_abort, false);
@@ -1051,6 +1101,8 @@ static int geminipda_panel_on(struct geminipda_drm_device *sdev)
 
 	if (sdev->panel_state == PANEL_ON)
 		return 0;
+	if (sdev->panel_kind == PANEL_NT36672)
+		return geminipda_nt_on(sdev);
 	if (!geminipda_panel_dsi_ready(sdev)) {
 		dev_err(dev, "panel on refused: DSI0 not in LK's video mode (MODE %#x START %#x VM_CMD_CON %#x)\n",
 			readl(sdev->dsi + DSI_MODE_CTRL), readl(sdev->dsi + DSI_START),
@@ -1124,6 +1176,299 @@ fail:
 	return ret;
 }
 
+/*
+ * Command-mode window for the NT36672 (vendor ddp_dsi.c CMDQ_STOP_VDO_MODE /
+ * CMDQ_START_VDO_MODE, the same primitive the vendor's video-mode ESD check
+ * uses): stop video (MODE_CTRL 0, wait !BUSY), send through the DSI command
+ * queue, restore MODE_CTRL and restart.  Unlike the 16-byte VM_CMD slot the
+ * command queue carries the 17-byte gamma packets.
+ */
+static int geminipda_dcs_enter(void __iomem *dsi, u32 *mode, u32 *start)
+{
+	u32 st;
+
+	*mode = readl(dsi + DSI_MODE_CTRL);
+	*start = readl(dsi + DSI_START);
+	if (*mode != 3 || !(*start & DSI_START_RUN))
+		return -EBUSY;
+	/* a VM_CMD send leaves VM_CMD_START set: it is only a trigger */
+	*start &= ~DSI_START_VM_CMD;
+	writel(*start, dsi + DSI_START);
+	writel(0, dsi + DSI_MODE_CTRL);
+	return readl_poll_timeout(dsi + DSI_INTSTA, st, !(st & DSI_INTSTA_BUSY), 20, 100000);
+}
+
+/* Leave the window (restart as mainline mtk_dsi_host_transfer). */
+static void geminipda_dcs_exit(void __iomem *dsi, u32 mode, u32 start)
+{
+	writel(mode, dsi + DSI_MODE_CTRL);
+	writel(start & ~DSI_START_RUN, dsi + DSI_START);
+	writel(start, dsi + DSI_START);
+}
+
+static void geminipda_dcs_clear(void __iomem *dsi, u32 bits)
+{
+	u32 st = readl(dsi + DSI_INTSTA);
+
+	if (st & bits)
+		writel(st & ~bits, dsi + DSI_INTSTA);
+}
+
+/* One packet through the command queue; types as vendor DSI_set_cmdq_V2 (command mode). */
+static int geminipda_dcs_cmdq_write(void __iomem *dsi, const u8 *d, unsigned int len)
+{
+	bool generic = d[0] >= 0xb0;
+	u8 buf[20] = { 0 };
+	u32 st;
+	unsigned int i, words;
+	int ret;
+
+	if (len < 1 || len > 17)
+		return -EINVAL;
+	geminipda_dcs_clear(dsi, DSI_INTSTA_CMD_DONE);
+	if (len <= 2) {
+		u32 id = generic ? (len == 1 ? 0x13 : 0x23) : (len == 1 ? 0x05 : 0x15);
+
+		writel(0x00 | id << 8 | (u32)d[0] << 16 | (u32)(len == 2 ? d[1] : 0) << 24,
+		       dsi + DSI_CMDQ0);
+		words = 1;
+	} else {
+		memcpy(buf, d, len);
+		writel(0x02 | (generic ? 0x29 : 0x39) << 8 | len << 16, dsi + DSI_CMDQ0);
+		for (i = 0; i < DIV_ROUND_UP(len, 4); i++)
+			writel(get_unaligned_le32(buf + 4 * i), dsi + DSI_CMDQ0 + 4 + 4 * i);
+		words = 1 + DIV_ROUND_UP(len, 4);
+	}
+	writel(words, dsi + DSI_CMDQ_SIZE);
+	writel(0, dsi + DSI_START);
+	writel(DSI_START_RUN, dsi + DSI_START);
+	ret = readl_poll_timeout(dsi + DSI_INTSTA, st, st & DSI_INTSTA_CMD_DONE, 10, 50000);
+	geminipda_dcs_clear(dsi, DSI_INTSTA_CMD_DONE);
+	if (!ret)
+		ret = readl_poll_timeout(dsi + DSI_INTSTA, st, !(st & DSI_INTSTA_BUSY), 10, 50000);
+	return ret;
+}
+
+/* DCS read of up to 10 bytes (max return size n). In the window. */
+static int geminipda_dcs_readn(void __iomem *dsi, u8 reg, u8 *out, unsigned int n)
+{
+	u32 st, rx[4];
+	u8 *b = (u8 *)rx;
+	unsigned int type, got, i;
+	int ret, ret2;
+
+	if (n < 1 || n > 10)
+		return -EINVAL;
+	geminipda_dcs_clear(dsi, DSI_INTSTA_RD_RDY | DSI_INTSTA_CMD_DONE);
+	writel(0x37 << 8 | n << 16, dsi + DSI_CMDQ0);		/* max return size */
+	writel(0x04 | 0x06 << 8 | (u32)reg << 16, dsi + DSI_CMDQ0 + 4);	/* BTA, DCS read */
+	writel(2, dsi + DSI_CMDQ_SIZE);
+	writel(0, dsi + DSI_START);
+	writel(DSI_START_RUN, dsi + DSI_START);
+	ret = readl_poll_timeout(dsi + DSI_INTSTA, st, st & DSI_INTSTA_RD_RDY, 10, 50000);
+	if (!ret) {
+		geminipda_dcs_clear(dsi, DSI_INTSTA_RD_RDY);
+		for (i = 0; i < 4; i++)
+			rx[i] = cpu_to_le32(readl(dsi + DSI_RX_DATA0 + 4 * i));
+	}
+	writel(1, dsi + DSI_RACK);
+	ret2 = readl_poll_timeout(dsi + DSI_INTSTA, st, !(st & DSI_INTSTA_BUSY), 10, 50000);
+	geminipda_dcs_clear(dsi, DSI_INTSTA_CMD_DONE);
+	if (ret || ret2)
+		return ret ? ret : ret2;
+
+	type = b[0];
+	if (type == 0x1a || type == 0x1c) {		/* long read response */
+		got = b[1] | b[2] << 8;
+		if (got != n)
+			return -EPROTO;
+		memcpy(out, b + 4, n);
+	} else if ((type == 0x21 || type == 0x11) && n == 1) {
+		out[0] = b[1];
+	} else if ((type == 0x22 || type == 0x12) && n == 2) {
+		out[0] = b[1];
+		out[1] = b[2];
+	} else {
+		return -EPROTO;			/* 0x02 = error report, or wrong size */
+	}
+	return 0;
+}
+
+/* Registers the gate reads back: page, register, the table's first bytes. */
+static const struct { u8 page, reg, n; u8 v[8]; } nt_checks[] = {
+	{ 0x20, 0xb0, 8, { 0x00, 0xaa, 0x00, 0xb6, 0x00, 0xc8, 0x00, 0xd9 } },	/* R+ gamma */
+	{ 0x21, 0xb8, 8, { 0x00, 0x00, 0x00, 0x34, 0x00, 0x6c, 0x00, 0x92 } },	/* B- gamma */
+	{ 0x24, 0x01, 1, { 0x1c } },
+	{ 0x25, 0x0b, 1, { 0xcd } },
+};
+
+/*
+ * The gate: in the window, 0x0A must be 0x9C and the registers above must
+ * hold the table's values.  Leaves page 0x10 (CMD1) selected; writes only
+ * page selects (FF xx).  log: one line for dmesg.
+ */
+static int geminipda_nt_verify(void __iomem *dsi, char *log, size_t len)
+{
+	u8 v[10], pg[2] = { 0xff, 0x10 };
+	unsigned int i, k = 0;
+	int ret, bad = 0;
+
+	ret = geminipda_dcs_readn(dsi, 0x0a, v, 1);
+	k += scnprintf(log + k, len - k, "0A %d:%02x", ret, ret ? 0 : v[0]);
+	if (ret || v[0] != 0x9c)
+		bad++;
+	for (i = 0; i < ARRAY_SIZE(nt_checks); i++) {
+		pg[1] = nt_checks[i].page;
+		ret = geminipda_dcs_cmdq_write(dsi, pg, 2);
+		if (!ret)
+			ret = geminipda_dcs_readn(dsi, nt_checks[i].reg, v, nt_checks[i].n);
+		k += scnprintf(log + k, len - k, " p%02x/%02x %d:", nt_checks[i].page,
+			       nt_checks[i].reg, ret);
+		if (!ret)
+			k += scnprintf(log + k, len - k, "%*phN", nt_checks[i].n, v);
+		if (ret || memcmp(v, nt_checks[i].v, nt_checks[i].n)) {
+			bad++;
+			k += scnprintf(log + k, len - k, "!");
+		}
+	}
+	pg[1] = 0x10;
+	ret = geminipda_dcs_cmdq_write(dsi, pg, 2);
+	if (ret)
+		bad++;
+	return bad ? -EIO : 0;
+}
+
+/* Off: stock lcm_suspend through the window.  Always ends with the bias off. Under panel_lock. */
+static int geminipda_nt_off(struct geminipda_drm_device *sdev)
+{
+	static const u8 c28 = 0x28, c10 = 0x10;
+	struct device *dev = sdev->dev.dev;
+	u32 mode, start;
+	int ret;
+
+	geminipda_drm_set_backlight(false);
+	ret = geminipda_dcs_enter(sdev->dsi, &mode, &start);
+	if (ret != -EBUSY) {
+		if (!ret)
+			ret = geminipda_dcs_cmdq_write(sdev->dsi, &c28, 1);
+		msleep(50);
+		if (!ret)
+			ret = geminipda_dcs_cmdq_write(sdev->dsi, &c10, 1);
+		msleep(120);
+		geminipda_dcs_exit(sdev->dsi, mode, start);
+	}
+	msleep(10);
+	if (ret) {
+		geminipda_panel_hw_off(sdev);	/* reset held as well */
+		dev_warn(dev, "panel off (nt36672): 0x28/0x10 not confirmed (%d), safe state\n", ret);
+	} else {
+		gpiod_set_value(sdev->enn, 0);	/* stock: reset left released */
+		gpiod_set_value(sdev->enp, 0);
+		dev_info(dev, "panel off (nt36672)\n");
+	}
+	WRITE_ONCE(sdev->panel_state, PANEL_OFF);
+	return 0;
+}
+
+/* On: stock lcm_resume through the window, then the gate. Under panel_lock. */
+static int geminipda_nt_on(struct geminipda_drm_device *sdev)
+{
+	struct device *dev = sdev->dev.dev;
+	void __iomem *dsi = sdev->dsi;
+	ktime_t t0 = ktime_get();
+	char log[200] = "";
+	u32 mode, start;
+	unsigned int i = 0;
+	bool in_window = false;
+	int ret, v;
+
+	ret = geminipda_dcs_enter(dsi, &mode, &start);
+	if (ret == -EBUSY) {
+		dev_err(dev, "panel on refused: DSI0 not in LK's burst video mode (MODE %#x START %#x)\n",
+			readl(dsi + DSI_MODE_CTRL), readl(dsi + DSI_START));
+		ret = -EIO;
+		goto fail;
+	}
+	in_window = true;
+	if (ret)
+		goto fail;
+
+	WRITE_ONCE(sdev->panel_abort, false);
+	geminipda_panel_reset(sdev, false);
+	gpiod_set_value(sdev->enp, 1);
+	gpiod_set_value(sdev->enn, 1);
+	hrtimer_start(&sdev->panel_guard, ms_to_ktime(panel_guard_ms), HRTIMER_MODE_REL);
+	msleep(20);
+
+	ret = i2c_smbus_write_byte_data(sdev->bias, LCD_BIAS_VPOS, sdev->bias_vpos);
+	if (!ret)
+		ret = i2c_smbus_write_byte_data(sdev->bias, LCD_BIAS_VNEG, sdev->bias_vneg);
+	if (ret)
+		goto fail;
+	v = i2c_smbus_read_byte_data(sdev->bias, LCD_BIAS_VPOS);
+	ret = i2c_smbus_read_byte_data(sdev->bias, LCD_BIAS_VNEG);
+	if (v < 0 || ret < 0 || v != sdev->bias_vpos || ret != sdev->bias_vneg) {
+		dev_err(dev, "panel on: bias read-back %d/%d, wanted %#x/%#x\n",
+			v, ret, sdev->bias_vpos, sdev->bias_vneg);
+		ret = -EIO;
+		goto fail;
+	}
+
+	geminipda_panel_reset(sdev, true);
+	msleep(10);
+	geminipda_panel_reset(sdev, false);
+	msleep(10);
+	geminipda_panel_reset(sdev, true);
+	msleep(20);
+
+	for (i = 0; i < ARRAY_SIZE(nt36672_init); i++) {
+		if (READ_ONCE(sdev->panel_abort)) {
+			ret = -ETIMEDOUT;
+			goto fail;
+		}
+		ret = geminipda_dcs_cmdq_write(dsi, nt36672_init[i].d, nt36672_init[i].len);
+		if (ret)
+			goto fail;
+		if (nt36672_init[i].delay_ms)
+			msleep(nt36672_init[i].delay_ms);
+	}
+
+	ret = geminipda_nt_verify(dsi, log, sizeof(log));
+	dev_info(dev, "panel on gate: %s\n", log);
+	if (ret)
+		goto fail;
+
+	hrtimer_cancel(&sdev->panel_guard);
+	if (READ_ONCE(sdev->panel_abort)) {
+		ret = -ETIMEDOUT;
+		goto fail;
+	}
+	geminipda_dcs_exit(dsi, mode, start);
+
+	WRITE_ONCE(sdev->panel_state, PANEL_ON);
+	stat_panel_on_ms = ktime_ms_delta(ktime_get(), t0);
+	stat_panel_err = 0;
+	stat_panel_cycles++;
+	dev_info(dev, "panel on (nt36672, %u ms)\n", stat_panel_on_ms);
+	if (READ_ONCE(sdev->crtc_on))
+		geminipda_drm_set_backlight(true);
+	return 0;
+
+fail:
+	hrtimer_cancel(&sdev->panel_guard);
+	geminipda_panel_hw_off(sdev);		/* bias off before video comes back */
+	if (in_window)
+		geminipda_dcs_exit(dsi, mode, start);
+	WRITE_ONCE(sdev->panel_state, PANEL_FAILED);
+	if (READ_ONCE(sdev->panel_abort))
+		ret = -ETIMEDOUT;
+	stat_panel_err = ret;
+	stat_panel_err_cmd = i;
+	dev_err(dev, "panel on FAILED (%d at step %u): left off (reset held, bias off); write \"on\" to retry\n",
+		ret, i);
+	return ret;
+}
+
 /* /sys/module/geminipda_drm/parameters/panel: read state, write off/on */
 static int geminipda_panel_param_set(const char *val, const struct kernel_param *kp)
 {
@@ -1165,6 +1510,28 @@ MODULE_PARM_DESC(panel, "Panel power: read on/off/failed/unavailable; write off 
  * bias GPIOs, and check LK left everything as expected.  Reads only; any
  * surprise leaves panel-pm unavailable and the panel exactly as LK left it.
  */
+/* LK lcm name: atag,videolfb = fb_base (u64), islcmfound, fps, vram, name */
+static int geminipda_panel_detect_kind(struct device *dev)
+{
+	struct device_node *chosen = of_find_node_by_path("/chosen");
+	const char *name = NULL;
+	const u8 *b;
+	int len, kind = -ENODEV;
+
+	b = chosen ? of_get_property(chosen, "atag,videolfb", &len) : NULL;
+	if (b && len > 20)
+		name = (const char *)b + 20;
+	if (name && strnstr(name, "nt36672", len - 20))
+		kind = PANEL_NT36672;
+	else if (name && strnstr(name, "ssd2092", len - 20))
+		kind = PANEL_SSD2092;
+	if (kind < 0)
+		dev_info(dev, "panel-pm: unknown LK panel '%.*s', unavailable\n",
+			 name ? (int)strnlen(name, len - 20) : 0, name ? name : "");
+	of_node_put(chosen);
+	return kind;
+}
+
 static void geminipda_panel_init(struct geminipda_drm_device *sdev)
 {
 	struct device *dev = sdev->dev.dev;
@@ -1176,6 +1543,11 @@ static void geminipda_panel_init(struct geminipda_drm_device *sdev)
 	sdev->panel_state = PANEL_ON;
 	hrtimer_init(&sdev->panel_guard, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	sdev->panel_guard.function = geminipda_panel_guard_fn;
+
+	i = geminipda_panel_detect_kind(dev);
+	if ((int)i < 0)
+		return;
+	sdev->panel_kind = i;
 
 	np = of_parse_phandle(dev->of_node, "mediatek,dsi", 0);
 	if (!np) {
@@ -1235,7 +1607,7 @@ static void geminipda_panel_init(struct geminipda_drm_device *sdev)
 	sdev->bias_vneg = vneg;
 
 	/* every init packet must fit the 16-byte slot: checked before any bias-on */
-	for (i = 0; i < ARRAY_SIZE(ssd2092_init); i++) {
+	for (i = 0; sdev->panel_kind == PANEL_SSD2092 && i < ARRAY_SIZE(ssd2092_init); i++) {
 		if (ssd2092_init[i].len < 1 || ssd2092_init[i].len > VM_CMD_MAX_LEN) {
 			dev_err(dev, "panel-pm: init entry %u has length %u (max %u), unavailable\n",
 				i, ssd2092_init[i].len, VM_CMD_MAX_LEN);
@@ -1247,7 +1619,8 @@ static void geminipda_panel_init(struct geminipda_drm_device *sdev)
 	mutex_lock(&panel_lock);
 	panel_sdev = sdev;
 	mutex_unlock(&panel_lock);
-	dev_info(dev, "panel-pm: ready (panel_suspend=%d)\n", panel_suspend);
+	dev_info(dev, "panel-pm: ready (%s, panel_suspend=%d)\n",
+		 panel_kind_names[sdev->panel_kind], panel_suspend);
 	return;
 
 put_bias:
@@ -1928,6 +2301,7 @@ static int geminipda_drm_pm_suspend(struct device *dev)
 	mutex_lock(&panel_lock);
 	sdev->panel_resume_on = false;
 	if (READ_ONCE(panel_suspend) && sdev->panel_ok &&
+	    (sdev->panel_kind != PANEL_NT36672 || READ_ONCE(nt36672_suspend)) &&
 	    sdev->panel_state == PANEL_ON) {
 		geminipda_panel_off(sdev);
 		sdev->panel_resume_on = true;

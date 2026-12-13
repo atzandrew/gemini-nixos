@@ -233,3 +233,24 @@ left biased and unrefreshed (6 burns so far). Sources: vendor 3.18 kernel gemian
   On the charger the prep refuses ("on external power") and Plasma retries every 10 s with the screen lit (old rule).
 - Test 10 (13:09) lid flap: short sleep → open → shut again during prep post → second sleep → open. Both sleeps
   bias `ENP 0 ENN 0`, panel on 816 / 858 ms, err 0; user: fine.
+
+## NT36672 (Novatek) panel off/on — 2026-12-14
+
+Units with the Novatek NT36672 + NT36772 TDDI (LK lcm `aeon_nt36672_fhd_dsi_vdo_x600_xinli`)
+run DSI0 in burst video mode (MODE 3). geminipda-drm drives this panel like the vendor kernel:
+every command goes through the DSI command queue in a command-mode window (video stopped,
+MODE 0, then restored), because the vendor init table has 17-byte gamma packets that the
+16-byte VM_CMD slot cannot carry. The panel loses its registers with the bias, and this
+module does need the vendor gamma (without it the panel comes up white).
+
+- off: backlight off; 0x28, 50 ms, 0x10, 120 ms; ENN/ENP low (reset left released, as stock)
+- on: reset low, ENP/ENN, 20 ms, VPOS/VNEG (read back), reset 1/0/1, full 183-packet table,
+  0x11 + 120 ms, 0x29 + 10 ms; then a gate: 0x0A = 0x9C and gamma/CMD2 registers read back
+  equal to the table, else bias off and reset held before video restarts
+- `nt36672_suspend=1` lets `panel_suspend` act on this panel; the `panel` parameter works
+  either way
+- touch (NT36772, same chip): deep sleep before, bootloader reset + rebind after, as the
+  vendor's nvt_ts_suspend/resume (currently done by gemini-suspend-prep in gemini-debian)
+
+Tested on a Novatek unit: 5 manual off/on cycles and 2 lid-close SPM suspends, gate PASS
+each time, on in ~250 ms, image, colours and touch normal.
