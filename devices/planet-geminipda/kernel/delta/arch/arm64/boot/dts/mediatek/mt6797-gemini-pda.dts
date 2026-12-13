@@ -2313,15 +2313,16 @@
  * Lid (Hall) sensor. Vendor: drivers/input/hall/hall.c + DWS
  * (aeon6797_6m_n.dws): HALL = EINT5 on GPIO66, level, polarity low,
  * 64 ms debounce, pin pulled up -> magnet near (lid closed) pulls the
- * line low. The vendor driver reported SW_LID through the keypad's
- * input device. pinctrl-mt6797 has no EINT yet (B-11), so poll the
- * pin as a plain GPIO with gpio-keys-polled instead; switch to
- * gpio-keys with an interrupt once EINT lands.
+ * line low. Stock Android (3.18, mtk-hall) took it as EINT5, level
+ * low, 64 ms debounce (vendor DT node "hall": interrupts = <66 8>,
+ * debounce = <66 64000>) and published it as switch-class "hall", not
+ * SW_LID. With EINT in pinctrl-mt6797 (B-11) it is a gpio-keys
+ * interrupt here; GPIO DIN still reads the pin in its EINT5 function.
  */
 &pio {
 	hall_pins: hall {
 		pins-hall {
-			pinmux = <MT6797_GPIO66__FUNC_GPIO66>;
+			pinmux = <MT6797_GPIO66__FUNC_EINT5>;
 			input-enable;
 			bias-pull-up;
 		};
@@ -2330,10 +2331,9 @@
 
 / {
 	lid-switch {
-		compatible = "gpio-keys-polled";
+		compatible = "gpio-keys";
 		pinctrl-names = "default";
 		pinctrl-0 = <&hall_pins>;
-		poll-interval = <200>;
 
 		lid {
 			label = "Lid";
@@ -2341,6 +2341,7 @@
 			linux,input-type = <EV_SW>;
 			linux,code = <SW_LID>;
 			debounce-interval = <64>;
+			wakeup-source;
 		};
 	};
 };
