@@ -386,6 +386,12 @@ struct mtk_thermal {
 	struct mtk_thermal_bank banks[MAX_NUM_ZONES];
 
 	int (*raw_to_mcelsius)(struct mtk_thermal *mt, int sensno, s32 raw);
+
+	/* kept for re-initialisation after system sleep (MT6797) */
+	void __iomem *auxadc_base;
+	void __iomem *apmixed_base;
+	u32 auxadc_phys_base;
+	u32 apmixed_phys_base;
 };
 
 /* MT8183 thermal sensor data */
@@ -1547,6 +1553,12 @@ static int mtk_thermal_probe(struct platform_device *pdev)
 				mtk_thermal_init_bank(mt, i, apmixed_phys_base,
 						      auxadc_phys_base, ctrl_id);
 
+	mt->auxadc_base = auxadc_base;
+	mt->apmixed_base = apmixed_base;
+	mt->auxadc_phys_base = auxadc_phys_base;
+	mt->apmixed_phys_base = apmixed_phys_base;
+	platform_set_drvdata(pdev, mt);
+
 	tzdev = devm_thermal_of_zone_register(&pdev->dev, 0, mt,
 					      &mtk_thermal_ops);
 	if (IS_ERR(tzdev))
@@ -1559,11 +1571,80 @@ static int mtk_thermal_probe(struct platform_device *pdev)
 	return 0;
 }
 
+/*
+ * MT6797 system sleep, in the vendor order (mtk_ts_cpu.c
+ * tscpu_thermal_suspend() / tscpu_thermal_resume()). SPM sleep loses the
+ * thermal controller state: without a re-init the banks stop updating and
+ * the zone keeps reporting the last value from before the first suspend,
+ * so passive cooling and the critical trip never fire again.
+ *
+ * Suspend: stop periodic sensing in every bank, wait for the controller's
+ * AHB master to go idle, then switch the sensor buffer off (TS_CON1[5:4]).
+ * Resume: reset the controller, buffer on + 200 us, and redo the full
+ * probe-time bring-up (pause/disable, idle wait, program all banks, enable
+ * sensing points, release pause). The vendor's hardware protection
+ * (TEMPPROT -> RGU) is not programmed by this driver, so its "read all
+ * temperatures first" workaround for that path is not needed here.
+ */
+static int mtk_thermal_v4_suspend(struct device *dev)
+{
+	struct mtk_thermal *mt = dev_get_drvdata(dev);
+	const struct mtk_thermal_data *conf = mt->conf;
+	u32 val;
+	int i;
+
+	if (conf->version != MTK_THERMAL_V4)
+		return 0;
+
+	for (i = 0; i < conf->num_banks; i++) {
+		struct mtk_thermal_bank *bank = &mt->banks[i];
+
+		mtk_thermal_get_bank(bank);
+		writel(0, mt->thermal_base + TEMP_MONCTL0);
+		mtk_thermal_put_bank(bank);
+	}
+
+	if (readl_poll_timeout(mt->thermal_base + THERMAL_AHB_STATUS, val,
+			       !(val >> 16), 50, 2500))
+		dev_warn(dev, "suspend: AHB master busy (0x%08x)\n", val);
+
+	if (conf->apmixed_buffer_ctl_reg) {
+		val = readl(mt->apmixed_base + conf->apmixed_buffer_ctl_reg);
+		writel(val | GENMASK(5, 4),
+		       mt->apmixed_base + conf->apmixed_buffer_ctl_reg);
+	}
+
+	return 0;
+}
+
+static int mtk_thermal_v4_resume(struct device *dev)
+{
+	struct mtk_thermal *mt = dev_get_drvdata(dev);
+	int ret;
+
+	if (mt->conf->version != MTK_THERMAL_V4)
+		return 0;
+
+	ret = device_reset_optional(dev);
+	if (ret)
+		dev_warn(dev, "resume: reset failed: %d\n", ret);
+
+	mtk_thermal_turn_on_buffer(mt, mt->apmixed_base);
+	mtk_thermal_v4_init(mt, mt->auxadc_base, mt->apmixed_phys_base,
+			    mt->auxadc_phys_base);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(mtk_thermal_pm_ops, mtk_thermal_v4_suspend,
+				mtk_thermal_v4_resume);
+
 static struct platform_driver mtk_thermal_driver = {
 	.probe = mtk_thermal_probe,
 	.driver = {
 		.name = "mtk-thermal",
 		.of_match_table = mtk_thermal_of_match,
+		.pm = pm_sleep_ptr(&mtk_thermal_pm_ops),
 	},
 };
 
