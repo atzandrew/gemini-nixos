@@ -1588,7 +1588,15 @@
 		 * Documentation/devicetree/bindings/mmc/mtk-sd.yaml.
 		 */
 		assigned-clocks = <&topckgen CLK_TOP_MUX_MSDC50_0>;
-		assigned-clock-parents = <&topckgen CLK_TOP_MSDCPLL_D2>;
+		/*
+		 * HS400 (2026-12-15): msdcpll itself (384 MHz) as the source, as
+		 * the vendor (aeon6797_6m_n.dts clk_src = MSDC0_CLKSRC_400MHZ;
+		 * sd.c msdc_set_mclk HS400: sclk = hclk / 2). HS400 = 192 MHz DDR
+		 * (vendor 200), HS200 = src/2 = 192 MHz (mode 0) during the HS200
+		 * tuning that precedes the HS400 switch. Back out to HS200:
+		 * CLK_TOP_MSDCPLL_D2 and drop mmc-hs400-1_8v.
+		 */
+		assigned-clock-parents = <&apmixedsys CLK_APMIXED_MSDCPLL>;
 		pinctrl-names = "default", "state_uhs";
 		pinctrl-0 = <&msdc0_pins_default>;
 		pinctrl-1 = <&msdc0_pins_uhs>;
@@ -1626,6 +1634,16 @@
 		 * See docs/emmc-hs200.md. Verify with bin/emmc-check.sh before trusting.
 		 */
 		mmc-hs200-1_8v;
+		/*
+		 * HS400 as stock (vendor DTS mmc-hs400-1_8v). DS delay: the vendor
+		 * autok (execute_online_tuning_hs400) keeps EMMC50_PAD_DS_TUNE DLY3
+		 * at 20 and sweeps DLY1 0..31 with CMD8; mainline
+		 * msdc_execute_hs400_tuning() does the same DLY1 sweep with CMD8, so
+		 * only DLY3 is given here. Latch 5/5 and CRC_STS_SEL come from the
+		 * mt6797 quirks in mtk-sd.c (autok_init_hs400).
+		 */
+		mmc-hs400-1_8v;
+		mediatek,hs400-ds-dly3 = <20>;
 		/*
 		 * vmmc = eMMC VCC (PMIC VEMC 3.0V), vqmmc = I/O rail (PMIC
 		 * VIO18 1.8V, modelled by the existing fixed 1.8V stub). Both
