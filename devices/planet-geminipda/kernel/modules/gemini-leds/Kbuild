@@ -1,0 +1,5 @@
+# Kbuild for the Gemini PDA indicator LED drivers (built by ./default.nix:
+#   nix build .#packages.aarch64-linux.gemini-leds).
+#   leds-aw9120.ko  AWINIC AW9120 cover/indicator LEDs (I2C3 0x2c)
+#   leds-mt6351.ko  MT6351 PMIC ISINK0/1 "red"/"green" LEDs
+obj-m := leds-aw9120.o leds-mt6351.o
