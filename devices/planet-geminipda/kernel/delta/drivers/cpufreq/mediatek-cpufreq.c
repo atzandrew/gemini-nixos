@@ -57,7 +57,39 @@ struct mtk_cpu_dvfs_info {
 	const struct mtk_cpufreq_platform_data *soc_data;
 	int vtrack_max;
 	bool ccifreq_bound;
+	/* Gemini PDA: rails switched on/off by the cluster power driver */
+	bool ext_power;
 };
+
+/*
+ * Gemini PDA (MT6797): the A72 cluster's rails (VPROC2, A72 SRAM LDO) are
+ * switched on and off by mt6797-cl2-power around CPU_ON / last-CPU kill,
+ * the vendor cpu_power_on_buck()/cpu_power_off_buck() sequence (VPROC2 must
+ * come on inside the PWRAP SPI reset latch). cpufreq only sets their
+ * voltages, it never enables them: an enable from here at probe would
+ * switch VPROC2 on outside the latch, and a held enable would keep the
+ * rail on after the last A72 went off.
+ */
+static bool mtk_cpu_has_ext_power(int cpu)
+{
+	struct device_node *np, *cpu_np;
+	bool found = false;
+	int i;
+
+	for_each_compatible_node(np, NULL, "mediatek,mt6797-cl2-power") {
+		if (!of_device_is_available(np))
+			continue;
+		for (i = 0; !found && (cpu_np = of_parse_phandle(np, "cpus", i)); i++) {
+			found = of_cpu_node_to_id(cpu_np) == cpu;
+			of_node_put(cpu_np);
+		}
+		if (found) {
+			of_node_put(np);
+			break;
+		}
+	}
+	return found;
+}
 
 static struct platform_device *cpufreq_pdev;
 
@@ -474,7 +506,11 @@ static int mtk_cpu_dvfs_info_init(struct mtk_cpu_dvfs_info *info, int cpu)
 		goto out_free_inter_clock;
 	}
 
-	ret = regulator_enable(info->proc_reg);
+	info->ext_power = mtk_cpu_has_ext_power(cpu);
+	if (info->ext_power)
+		dev_info(cpu_dev, "cpu%d: rails switched by the cluster power driver\n", cpu);
+
+	ret = info->ext_power ? 0 : regulator_enable(info->proc_reg);
 	if (ret) {
 		dev_warn(cpu_dev, "cpu%d: failed to enable vproc\n", cpu);
 		goto out_free_proc_reg;
@@ -489,7 +525,7 @@ static int mtk_cpu_dvfs_info_init(struct mtk_cpu_dvfs_info *info, int cpu)
 
 		info->sram_reg = NULL;
 	} else {
-		ret = regulator_enable(info->sram_reg);
+		ret = info->ext_power ? 0 : regulator_enable(info->sram_reg);
 		if (ret) {
 			dev_warn(cpu_dev, "cpu%d: failed to enable vsram\n", cpu);
 			goto out_free_sram_reg;
@@ -519,8 +555,12 @@ opp_table:
 	if (ret)
 		goto out_disable_mux_clock;
 
-	/* Gemini PDA: a fixed-voltage cluster (A72) has no Vproc to remember */
-	if (info->soc_data->ccifreq_supported && info->proc_reg) {
+	/*
+	 * Gemini PDA: a fixed-voltage cluster has no Vproc to remember, and the
+	 * A72 rail (VPROC2) is not shared with the CCI, so neither needs the
+	 * boot-voltage floor.
+	 */
+	if (info->soc_data->ccifreq_supported && info->proc_reg && !info->ext_power) {
 		info->vproc_on_boot = regulator_get_voltage(info->proc_reg);
 		if (info->vproc_on_boot < 0) {
 			ret = info->vproc_on_boot;
@@ -530,8 +570,13 @@ opp_table:
 		}
 	}
 
-	/* Search a safe voltage for intermediate frequency. */
-	rate = clk_get_rate(info->inter_clk);
+	/*
+	 * Search a safe voltage for intermediate frequency.
+	 * Gemini PDA: for the A72s the vendor raises VPROC2 to its OPP9
+	 * (1495 MHz) voltage while they run from MAINPLL (mt_cpufreq.c
+	 * adjust_armpll_dds()), more than the OPP just above 1092 MHz needs.
+	 */
+	rate = info->ext_power ? 1495000000UL : clk_get_rate(info->inter_clk);
 	opp = dev_pm_opp_find_freq_ceil(cpu_dev, &rate);
 	if (IS_ERR(opp)) {
 		dev_err(cpu_dev, "cpu%d: failed to get intermediate opp\n", cpu);
@@ -579,7 +624,7 @@ out_free_opp_table:
 	dev_pm_opp_of_cpumask_remove_table(&info->cpus);
 
 out_disable_sram_reg:
-	if (info->sram_reg)
+	if (info->sram_reg && !info->ext_power)
 		regulator_disable(info->sram_reg);
 
 out_free_sram_reg:
@@ -587,7 +632,7 @@ out_free_sram_reg:
 		regulator_put(info->sram_reg);
 
 out_disable_proc_reg:
-	if (info->proc_reg)
+	if (info->proc_reg && !info->ext_power)
 		regulator_disable(info->proc_reg);
 
 out_free_proc_reg:
@@ -606,11 +651,13 @@ out_free_mux_clock:
 static void mtk_cpu_dvfs_info_release(struct mtk_cpu_dvfs_info *info)
 {
 	if (info->proc_reg) {
-		regulator_disable(info->proc_reg);
+		if (!info->ext_power)
+			regulator_disable(info->proc_reg);
 		regulator_put(info->proc_reg);
 	}
 	if (info->sram_reg) {
-		regulator_disable(info->sram_reg);
+		if (!info->ext_power)
+			regulator_disable(info->sram_reg);
 		regulator_put(info->sram_reg);
 	}
 	clk_disable_unprepare(info->cpu_clk);

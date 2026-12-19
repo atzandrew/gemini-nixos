@@ -439,6 +439,55 @@
 &cpu9 { clock-frequency = <0x88601c00>; };
 
 /*
+ * Scheduler CPU capacity (capacity-dmips-mhz), from the vendor PPM
+ * performance index (ppm_v1 mt_ppm_power_table.h cpu_tlp_power_tbl_SB, the
+ * table mt6797-dlpt uses): one core at the cluster's top OPP is worth
+ * LL 665 @ 1547 MHz (6440 - 3779), L 945 @ 2002 MHz (3779 / 4) and
+ * A72 1972 @ 2587 MHz (8412 - 6440). Per MHz, scaled to A72 = 1024:
+ * LL 578, L 634. With cpuinfo.max_freq the kernel gets cpu_capacity
+ * LL ~345, L ~491, A72 1024, so the scheduler stops treating the A53s and
+ * the A72s as equal (all were 1024 before).
+ */
+/*
+ * Cluster topology, as the vendor mt6797.dtsi has it. The kernel reads
+ * capacity-dmips-mhz only while parsing /cpus/cpu-map; mainline
+ * mt6797.dtsi has none, so without it every cpu_capacity stayed 1024.
+ */
+/ {
+	cpus {
+		cpu-map {
+			cluster0 {
+				core0 { cpu = <&cpu0>; };
+				core1 { cpu = <&cpu1>; };
+				core2 { cpu = <&cpu2>; };
+				core3 { cpu = <&cpu3>; };
+			};
+			cluster1 {
+				core0 { cpu = <&cpu4>; };
+				core1 { cpu = <&cpu5>; };
+				core2 { cpu = <&cpu6>; };
+				core3 { cpu = <&cpu7>; };
+			};
+			cluster2 {
+				core0 { cpu = <&cpu8>; };
+				core1 { cpu = <&cpu9>; };
+			};
+		};
+	};
+};
+
+&cpu0 { capacity-dmips-mhz = <578>; };
+&cpu1 { capacity-dmips-mhz = <578>; };
+&cpu2 { capacity-dmips-mhz = <578>; };
+&cpu3 { capacity-dmips-mhz = <578>; };
+&cpu4 { capacity-dmips-mhz = <634>; };
+&cpu5 { capacity-dmips-mhz = <634>; };
+&cpu6 { capacity-dmips-mhz = <634>; };
+&cpu7 { capacity-dmips-mhz = <634>; };
+&cpu8 { capacity-dmips-mhz = <1024>; };
+&cpu9 { capacity-dmips-mhz = <1024>; };
+
+/*
  * CPU DVFS for the A53 clusters (2026-10-06, docs/cpu-dvfs.md):
  * mainline mediatek-cpufreq ("mediatek,mt6797" platform data) with
  *   cpu          = cpu_X_sel (clk-mt6797-mcu mux),
@@ -457,14 +506,17 @@
  *    clusters (the real SB value is in the comment).
  *  - Lowest points need CKDIV (/2); the clock driver doesn't do that yet,
  *    so LL >= 624 and L >= 650 MHz.
- *  - cpu8/9 (A72, 2026-10-07 a72dvfs1): clock = cpu_b_sel (clk-mt6797-mcu;
- *    the PLL is programmed through ATF), intermediate MAINPLL, NO proc
- *    supply: VPROC2 stays at the 1.000 V that mt6797-cl2-power switches on
- *    (mediatek-cpufreq must not enable it at boot, outside cl2-power's
- *    PWRAP-SPI latch), so only the OPPs whose SB-0119 voltage is <= 1.000 V
- *    are enabled (845..1495 MHz, each step tested by mt6797-a72clk-step).
- *    Lower OPPs need CKDIV / posdiv /4 (untested via ATF), higher ones
- *    voltage scaling (vsram_b + vproc2): a72dvfs2.
+ *  - cpu8/9 (A72; 2026-10-07 a72dvfs1, 2026-12-14 voltage scaling,
+ *    docs/geminipda-a72.md): clock = cpu_b_sel (clk-mt6797-mcu; the PLL is
+ *    programmed through ATF SMC 0xC20003B8, no FHCTL for B), intermediate
+ *    MAINPLL, proc = VPROC2 (DA9214 BUCKB), sram = vsram_b (A72 SRAM LDO,
+ *    the cl2-power node), tracked +100 mV / <= 300 mV like VSRAM_L. Both
+ *    rails are switched on/off ONLY by mt6797-cl2-power around CPU_ON and
+ *    the last-A72 kill (vendor cpu_power_on_buck / cpu_power_off_buck);
+ *    mediatek-cpufreq only sets their voltages. Vendor SB-0119 voltages
+ *    (not floored: VPROC2 is not shared with the CCI). 845..1495 MHz are
+ *    normal OPPs; 1677..2587 MHz are turbo (off until cpufreq boost).
+ *    338/676 need CKDIV / posdiv /4 through ATF (untested): disabled.
  */
 &cpu0 {
 	mediatek,cci = <&cci>;
@@ -535,10 +587,14 @@
 	clocks = <&mcumixedsys CLK_MCU_B_SEL>, <&apmixedsys CLK_APMIXED_MAINPLL>;
 	clock-names = "cpu", "intermediate";
 	operating-points-v2 = <&cluster2_opp>;
+	proc-supply = <&vproc2>;
+	sram-supply = <&vsram_b>;
 };
 &cpu9 {
 	mediatek,cci = <&cci>;
 	operating-points-v2 = <&cluster2_opp>;
+	proc-supply = <&vproc2>;
+	sram-supply = <&vsram_b>;
 };
 
 / {
@@ -692,10 +748,15 @@
 	};
 
 	/*
-	 * A72, cpu8/9 on VPROC2: vendor SB date-code 0119 table, TT segment
-	 * (OPP0/1 = 2587/2431 MHz instead of 2522/2392). a72dvfs1: only
-	 * 845..1495 MHz enabled (fixed VPROC2 1.000 V, see the cpu8 comment);
-	 * the disabled points document the rest of the table.
+	 * A72, cpu8/9 on VPROC2: vendor B_SB0119 table (speed bin SB, date
+	 * code 0119), TT segment override (OPP0/1 = 2587/2431 MHz instead of
+	 * 2522/2392, mt_cpufreq.c is_tt_segment), vendor VPROC2 voltages.
+	 * required-opps: vendor CCI target = max(LL, L, B) / 2 -> the smallest
+	 * CCI point >= half the A72 rate, capped at the top CCI point.
+	 * 845..1495 MHz (vendor idx 13..9) are normal OPPs; idx 8..0
+	 * (1677..2587 MHz) carry turbo-mode: off until cpufreq boost, then
+	 * raised one step at a time with scaling_max_freq. 338/676 (idx 15/14)
+	 * stay disabled (CKDIV / posdiv /4 through ATF untested).
 	 */
 	cluster2_opp: opp-table-cluster2 {
 		compatible = "operating-points-v2";
@@ -742,59 +803,68 @@
 			clock-latency-ns = <500000>;
 			opp-microvolt = <1000000>;
 		};
-		opp-1677000000 {
+		opp-1677000000 {	/* SB0119 idx 8, turbo: off until cpufreq boost */
 			opp-hz = /bits/ 64 <1677000000>;
 			required-opps = <&cci_opp5>;
-			status = "disabled";
 			opp-microvolt = <1040000>;
+			clock-latency-ns = <500000>;
+			turbo-mode;
 		};
-		opp-1885000000 {
+		opp-1885000000 {	/* SB0119 idx 7, turbo: off until cpufreq boost */
 			opp-hz = /bits/ 64 <1885000000>;
 			required-opps = <&cci_opp1>;
-			status = "disabled";
 			opp-microvolt = <1080000>;
+			clock-latency-ns = <500000>;
+			turbo-mode;
 		};
-		opp-2093000000 {
+		opp-2093000000 {	/* SB0119 idx 6, turbo: off until cpufreq boost */
 			opp-hz = /bits/ 64 <2093000000>;
 			required-opps = <&cci_opp0>;
-			status = "disabled";
 			opp-microvolt = <1110000>;
+			clock-latency-ns = <500000>;
+			turbo-mode;
 		};
-		opp-2158000000 {
+		opp-2158000000 {	/* SB0119 idx 5, turbo: off until cpufreq boost */
 			opp-hz = /bits/ 64 <2158000000>;
 			required-opps = <&cci_opp0>;
-			status = "disabled";
 			opp-microvolt = <1130000>;
+			clock-latency-ns = <500000>;
+			turbo-mode;
 		};
-		opp-2223000000 {
+		opp-2223000000 {	/* SB0119 idx 4, turbo: off until cpufreq boost */
 			opp-hz = /bits/ 64 <2223000000>;
 			required-opps = <&cci_opp0>;
-			status = "disabled";
 			opp-microvolt = <1140000>;
+			clock-latency-ns = <500000>;
+			turbo-mode;
 		};
-		opp-2262000000 {
+		opp-2262000000 {	/* SB0119 idx 3, turbo: off until cpufreq boost */
 			opp-hz = /bits/ 64 <2262000000>;
 			required-opps = <&cci_opp0>;
-			status = "disabled";
 			opp-microvolt = <1150000>;
+			clock-latency-ns = <500000>;
+			turbo-mode;
 		};
-		opp-2327000000 {
+		opp-2327000000 {	/* SB0119 idx 2, turbo: off until cpufreq boost */
 			opp-hz = /bits/ 64 <2327000000>;
 			required-opps = <&cci_opp0>;
-			status = "disabled";
 			opp-microvolt = <1160000>;
+			clock-latency-ns = <500000>;
+			turbo-mode;
 		};
-		opp-2431000000 {
+		opp-2431000000 {	/* SB0119 TT idx 1, turbo: off until cpufreq boost */
 			opp-hz = /bits/ 64 <2431000000>;
 			required-opps = <&cci_opp0>;
-			status = "disabled";
 			opp-microvolt = <1170000>;
+			clock-latency-ns = <500000>;
+			turbo-mode;
 		};
-		opp-2587000000 {
+		opp-2587000000 {	/* SB0119 TT idx 0, turbo: off until cpufreq boost */
 			opp-hz = /bits/ 64 <2587000000>;
 			required-opps = <&cci_opp0>;
-			status = "disabled";
 			opp-microvolt = <1200000>;
+			clock-latency-ns = <500000>;
+			turbo-mode;
 		};
 	};
 
@@ -1338,7 +1408,13 @@
 		regulator-boot-on;
 	};
 
-	cl2-power {
+	/*
+	 * Also the A72 SRAM LDO regulator (vsram_b, SMC 0xC20003BF, vendor
+	 * 900..1200 mV grid; vendor tracking range 1.0..1.2 V) and, since
+	 * 2026-12-14, the power-on/off hooks of every A72 CPU_ON / last kill
+	 * (suspend/resume, hotplug): docs/geminipda-a72.md.
+	 */
+	vsram_b: cl2-power {
 		compatible = "mediatek,mt6797-cl2-power";
 		reg = <0 0x10006000 0 0x1000>, <0 0x10222000 0 0x1000>;
 		reg-names = "spm", "mcucfg2";
@@ -1346,6 +1422,9 @@
 		resets = <&watchdog 11>;
 		reset-names = "pwrap-spi";
 		cpus = <&cpu8>, <&cpu9>;
+		regulator-name = "vsram_b";
+		regulator-min-microvolt = <1000000>;
+		regulator-max-microvolt = <1200000>;
 	};
 };
 
