@@ -890,6 +890,9 @@
 	};
 };
 
+/* i2c1 sensors: IMU (LSM6DS3 or BMI160) and STK3x1x ALS/PS */
+#include "mt6797-gemini-pda-sensors.dtsi"
+
 /*
  * i2c4: touchscreen bus.
  *
