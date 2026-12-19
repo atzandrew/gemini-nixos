@@ -1961,11 +1961,12 @@
 				mediatek,longpress-keycode = <KEY_POWER>;
 			};
 
-			/* intended future sleep button (KEY_SLEEP is inert
-			 * until suspend exists; logind drop-in ignores it) */
+			/* silver outer button: answer a call, as on stock
+			 * Android. KEY_SLEEP suspended the unit on every
+			 * accidental press once suspend worked. */
 			silver {
 				mediatek,keybit = <2>;
-				linux,keycodes = <KEY_SLEEP>;
+				linux,keycodes = <KEY_PHONE>;
 			};
 		};
 	};
