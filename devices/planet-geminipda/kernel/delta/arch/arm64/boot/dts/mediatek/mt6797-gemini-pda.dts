@@ -2344,3 +2344,197 @@
 		};
 	};
 };
+
+/*
+ * Indicator LEDs (docs/geminipda-leds.md).
+ *
+ * 1) AWINIC AW9120 20-channel LED driver: the cover LEDs and the caps
+ *    indicator. Vendor: drivers/misc/mediatek/aw9120/aw9120_led.c, DWS
+ *    I2C device AW9120_LED = I2C_CHANNEL_3 address 0x2C (DrvGen puts it
+ *    under i2c3 = i2c@11014000), 400 kHz (DWS i2c_bus3), SCL3/SDA3 =
+ *    GPIO74/75 mode 1 (DWS), PDN = GPIO245 (aeon6797_6m_n.dts
+ *    aw_pdn_high/low, active high). Output numbers and RGB grouping are
+ *    the vendor's aw9120_ledN() tables, LED numbers are the vendor's
+ *    /proc/aw9120_operation numbers 1..7: LED N = "<colour>:indicator-N".
+ *    LED7 has two outputs only (19, 20); the vendor names output 20
+ *    "green" in its argument list but calls it the blue caps-lock light
+ *    ("大小写led蓝灯") where it turns it on at probe.
+ *
+ * 2) MT6351 ISINK0/ISINK1: vendor DTS led0 "red" / led1 "green",
+ *    led_mode 3 (PMIC), data 1/2 (NLED_ISINK0/1). Child of the pwrap
+ *    regmap like mt6351-keys/-rtc. Vendor led2..led5 are led_mode 0
+ *    (none) and led6 (lcd-backlight, mode 5) is the display backlight:
+ *    not described here.
+ */
+#include <dt-bindings/leds/common.h>
+
+&i2c3 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c3_pins_a>;
+	clock-frequency = <400000>;
+	status = "okay";
+
+	aw9120: led-controller@2c {
+		compatible = "awinic,aw9120";
+		reg = <0x2c>;
+		enable-gpios = <&pio 245 GPIO_ACTIVE_HIGH>;	/* PDN */
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* vendor LED1: outputs 1/2/3 */
+		led@1 {
+			reg = <1>;
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <1>;
+		};
+		led@2 {
+			reg = <2>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <1>;
+		};
+		led@3 {
+			reg = <3>;
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <1>;
+		};
+
+		/* vendor LED2: outputs 13/14/15 */
+		led@d {
+			reg = <13>;
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <2>;
+		};
+		led@e {
+			reg = <14>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <2>;
+		};
+		led@f {
+			reg = <15>;
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <2>;
+		};
+
+		/* vendor LED3: outputs 4/5/6 */
+		led@4 {
+			reg = <4>;
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <3>;
+		};
+		led@5 {
+			reg = <5>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <3>;
+		};
+		led@6 {
+			reg = <6>;
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <3>;
+		};
+
+		/* vendor LED4: outputs 7/8/9 */
+		led@7 {
+			reg = <7>;
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <4>;
+		};
+		led@8 {
+			reg = <8>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <4>;
+		};
+		led@9 {
+			reg = <9>;
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <4>;
+		};
+
+		/* vendor LED5: outputs 10/11/12 */
+		led@a {
+			reg = <10>;
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <5>;
+		};
+		led@b {
+			reg = <11>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <5>;
+		};
+		led@c {
+			reg = <12>;
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <5>;
+		};
+
+		/* vendor LED6: outputs 16/17/18 */
+		led@10 {
+			reg = <16>;
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <6>;
+		};
+		led@11 {
+			reg = <17>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <6>;
+		};
+		led@12 {
+			reg = <18>;
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <6>;
+		};
+
+		/* vendor LED7 (caps-lock light): outputs 19 (red) / 20 (blue) */
+		led@13 {
+			reg = <19>;
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <7>;
+		};
+		led@14 {
+			reg = <20>;
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <7>;
+		};
+	};
+};
+
+&pwrap {
+	mt6351_leds: mt6351-leds {
+		compatible = "mediatek,mt6351-leds";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* vendor led0 "red": led_mode 3, data 1 = NLED_ISINK0 */
+		led@0 {
+			reg = <0>;
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_STATUS;
+		};
+
+		/* vendor led1 "green": led_mode 3, data 2 = NLED_ISINK1 */
+		led@1 {
+			reg = <1>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_STATUS;
+		};
+	};
+};

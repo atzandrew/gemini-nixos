@@ -333,6 +333,11 @@
         mt6351-gauge = eval.pkgs.callPackage ./devices/planet-geminipda/kernel/modules/mt6351-gauge {
           kernel = eval.pkgs.callPackage ./devices/planet-geminipda/kernel { };
         };
+        # Indicator LEDs as LED class devices: AW9120 cover LEDs +
+        # MT6351 ISINK red/green (docs/geminipda-leds.md). Light build.
+        gemini-leds = eval.pkgs.callPackage ./devices/planet-geminipda/kernel/modules/gemini-leds {
+          kernel = eval.pkgs.callPackage ./devices/planet-geminipda/kernel { };
+        };
       };
 
       # x86_64 host builds of the Rust apps — the nested dev loop runs on
