@@ -250,3 +250,14 @@ msdcpll itself at ~400 MHz (it reads 384 today) — later.
   CONSYS); either way the first post-boot I/O now uses fresh delays and any
   residual error would be recovered as before. Logs
   `logs/emmc-192g-boot1{,-dmesg}.txt`. Remaining: 1-2 more boots, then commit.
+- 2026-12-15: **HS400 at 192 MHz DDR, as stock** (one unit, 64 GB `DF4064`).
+  Vendor: msdc0 source 400 MHz, HS400 sclk = src/2; `EMMC50_PAD_DS_TUNE` DLY3
+  kept at 20, DLY1 swept 0..31 with CMD8 (`autok.c`
+  execute_online_tuning_hs400). Mainline `msdc_execute_hs400_tuning()` does the
+  same sweep and the mt6797 quirks already carry latch 5 and CRC_STS_SEL, so
+  only the DT changes: source msdcpll (384 MHz), `mmc-hs400-1_8v`,
+  `mediatek,hs400-ds-dly3 = <20>`. DS window 12-13 of 32 taps, DLY1 = 6 on
+  every boot (`PAD_DS_TUNE 0x14019`). `emmc-check.sh 1024 3` on two boots:
+  PASS, 0 errors / 0 retunes during the runs; read 193-194 MB/s (HS200 146),
+  write 104-113 MB/s (HS200 92-98). The sweep's deliberate CMD8 failures are no
+  longer logged as "mt6797 bus error". Back to HS200: see the msdc0 DT comment.

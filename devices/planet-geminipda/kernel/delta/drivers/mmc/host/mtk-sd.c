@@ -1346,7 +1346,8 @@ static bool msdc_cmd_done(struct msdc_host *host, int events,
 	 */
 	/* no card yet = core probing SDIO/SD/MMC: timeouts expected */
 	if (cmd->error && host->dev_comp->mt6797_quirks &&
-	    !mmc_op_tuning(cmd->opcode) && mmc_from_priv(host)->card)
+	    !mmc_op_tuning(cmd->opcode) && !host->hs400_tuning &&
+	    mmc_from_priv(host)->card)
 		dev_warn_ratelimited(host->dev,
 			"mt6797 bus error: cmd=%d arg=%08x err=%d timing=%u clk=%u\n",
 			cmd->opcode, cmd->arg, cmd->error, host->timing,
@@ -1562,8 +1563,10 @@ static void msdc_data_xfer_done(struct msdc_host *host, u32 events,
 
 			dev_dbg(host->dev, "%s: cmd=%d; blocks=%d",
 				__func__, mrq->cmd->opcode, data->blocks);
+			/* not the HS400 DS sweep: its CMD8 fails on purpose */
 			if (host->dev_comp->mt6797_quirks &&
 			    !mmc_op_tuning(mrq->cmd->opcode) &&
+			    !host->hs400_tuning &&
 			    mmc_from_priv(host)->card)
 				dev_warn_ratelimited(host->dev,
 					"mt6797 bus error: data cmd=%d arg=%08x blocks=%u err=%d timing=%u clk=%u\n",
