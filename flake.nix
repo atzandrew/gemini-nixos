@@ -329,6 +329,10 @@
         mt6797-a72clk-step = eval.pkgs.callPackage ./devices/planet-geminipda/kernel/modules/mt6797-a72clk-step {
           kernel = eval.pkgs.callPackage ./devices/planet-geminipda/kernel { };
         };
+        # geminipda-drm.ko light build (display driver; docs/geminipda-zero-copy.md).
+        geminipda-drm = eval.pkgs.callPackage ./devices/planet-geminipda/kernel/modules/geminipda-drm {
+          kernel = eval.pkgs.callPackage ./devices/planet-geminipda/kernel { };
+        };
         # MT6351 fuel gauge as a power_supply (development module, step 2+).
         mt6351-gauge = eval.pkgs.callPackage ./devices/planet-geminipda/kernel/modules/mt6351-gauge {
           kernel = eval.pkgs.callPackage ./devices/planet-geminipda/kernel { };
