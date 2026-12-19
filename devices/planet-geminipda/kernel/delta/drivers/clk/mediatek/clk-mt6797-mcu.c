@@ -53,6 +53,18 @@
  * separate adjust_posdiv() also switches to MAINPLL around its write).
  * CKDIV (the cpu_X divider) stays read-only: every OPP >= 559 MHz is /1.
  *
+ * CCI FREQUENCY HOPPING (2026-12-14): the vendor never moves the CCI (or
+ * LL/L) off its PLL to retune it. It slides the PLL to the new DDS with the
+ * MCU FHCTL hopper while the bus keeps running from it (mt_cpufreq.c
+ * set_cur_freq() -> mt_dfs_armpll() -> mt_freqhopping.c
+ * mt_fh_hal_dfs_armpll() / mt_fh_hal_hopping_mcu(), hopping_id
+ * MCU_FH_PLL2 for the CCI). armpll_cci.set_rate does exactly that when the
+ * CCI runs from armpll_cci and posdiv stays the same (every CCI OPP is /2).
+ * MCU FHCTL registers sit at MCUMIXEDSYS + 0xf00 and must be read twice
+ * (vendor mt_fhreg.h mcu_fh_read32(): "EVEREST CHIP issue") and verified
+ * after each write (mcu_fh_write32()). The hop runs with the 0x1001A
+ * semaphore held, like the vendor. LL/L keep the mux -> MAINPLL path.
+ *
  * A72 CLUSTER (B = cpu8-9, added 2026-10-07): the same mux/divider pair in
  * MCUMIXEDSYS (MUXSEL[1:0], CKDIV[4:0]), but its PLL is the "iDVFS" PLL in
  * MCUCFG2 (CON0 0x102224a0: bit0 enable, 14:12 posdiv; CON1 0x102224a4:
@@ -94,6 +106,24 @@
 #define VCO_MIN_HZ		1092000000UL	/* lowest vendor /1 rate */
 #define PLL_MIN_HZ		(VCO_MIN_HZ / 2)
 
+/* MCU FHCTL (vendor mt_fhreg.h REG_MCU_FHCTL_*, base MCUMIXEDSYS + 0xf00) */
+#define FH_BASE			0xf00
+#define FH_HP_EN		(FH_BASE + 0x00)
+#define FH_CLK_CON		(FH_BASE + 0x04)
+#define FH_RST_CON		(FH_BASE + 0x08)
+#define FH_SLOPE0		(FH_BASE + 0x0c)
+#define FH_CFG(n)		(FH_BASE + 0x34 + 0x14 * (n))
+#define FH_UPDNLMT(n)		(FH_BASE + 0x38 + 0x14 * (n))
+#define FH_DDS(n)		(FH_BASE + 0x3c + 0x14 * (n))
+#define FH_DVFS(n)		(FH_BASE + 0x40 + 0x14 * (n))
+#define FH_MON(n)		(FH_BASE + 0x44 + 0x14 * (n))
+#define FH_SFSTRX_EN		BIT(2)	/* DVFS mode */
+#define FH_FHCTLX_EN		BIT(0)	/* hopping control */
+#define FH_SLOPE0_VAL		0x6003c97	/* vendor, MCU FHCTL has slope0 only */
+#define FH_PCW_CHG		BIT(31)	/* vendor "BIT32" */
+#define FH_WAIT_TRIES		100	/* x 10 us, vendor wait_mcu_fh_dds_stable() */
+#define MCU_PLL_CCI		2	/* ARMCAXPLL2 = MCU_FH_PLL2 */
+
 #define CSPM_POWERON_CONFIG_EN	0x000
 #define CSPM_SEMA3_M0		0x440
 #define CSPM_CG_KEY_EN		0x0b160001
@@ -118,6 +148,7 @@ struct mcu_clk_ctx {
 	void __iomem *cspm;
 	void __iomem *misc_cfg;		/* TOPCKGEN CLK_MISC_CFG_0, one word */
 	spinlock_t lock;
+	unsigned long fh_ready;		/* per-PLL bit: FHCTL channel reset done */
 };
 
 /* SB speed-bin maximum per cluster (vendor *_SB OPP0), Hz */
@@ -189,6 +220,140 @@ static int mcu_rmw_locked(struct mcu_clk_ctx *c, u32 off, u32 mask, u32 val, u32
 	if (out)
 		*out = v;
 	return 0;
+}
+
+/* ---- MCU FHCTL (caller holds c->lock and the HW semaphore) ------------- */
+
+/* vendor mcu_fh_read32(): "EVEREST CHIP issue, should read two times" */
+static u32 fh_read(struct mcu_clk_ctx *c, u32 off)
+{
+	u32 v;
+
+	ndelay(200);
+	v = readl(c->base + off);
+	v = readl(c->base + off);
+	if (!v) {
+		v = readl(c->base + off);
+		v = readl(c->base + off);
+		if (!v) {
+			v = readl(c->base + off);
+			v = readl(c->base + off);
+		}
+	}
+	mb();
+	return v;
+}
+
+/* vendor mcu_fh_write32(): write, 200 ns, read back under cmp, 3 retries */
+static int fh_write(struct mcu_clk_ctx *c, u32 off, u32 val, u32 cmp)
+{
+	int tries = 3;
+
+	writel(val, c->base + off);
+	ndelay(200);
+	while ((fh_read(c, off) & cmp) != (val & cmp)) {
+		if (!tries--) {
+			pr_err("clk-mt6797-mcu: FHCTL 0x%03x write 0x%08x did not stick\n",
+			       off, val);
+			return -EIO;
+		}
+		writel(val, c->base + off);
+		ndelay(200);
+	}
+	mb();
+	return 0;
+}
+
+static int fh_set_bit(struct mcu_clk_ctx *c, u32 off, u32 bit, bool on)
+{
+	u32 v = fh_read(c, off);
+
+	v = on ? (v | bit) : (v & ~bit);
+	return fh_write(c, off, v, bit);
+}
+
+/* vendor mt_fh_hal_init() for an MCU PLL: clock on, reset pulse, clear */
+static int fh_channel_init(struct mcu_clk_ctx *c, int n)
+{
+	int ret;
+
+	if (test_bit(n, &c->fh_ready))
+		return 0;
+	ret = fh_set_bit(c, FH_CLK_CON, BIT(n), true);
+	if (!ret)
+		ret = fh_set_bit(c, FH_RST_CON, BIT(n), false);
+	if (!ret)
+		ret = fh_set_bit(c, FH_RST_CON, BIT(n), true);
+	if (!ret)
+		ret = fh_write(c, FH_CFG(n), 0, 0);
+	if (!ret)
+		ret = fh_write(c, FH_UPDNLMT(n), 0, 0);
+	if (!ret)
+		ret = fh_write(c, FH_DDS(n), 0, 0);
+	if (!ret)
+		set_bit(n, &c->fh_ready);
+	return ret;
+}
+
+/*
+ * vendor mt_fh_hal_dfs_armpll() + mt_fh_hal_hopping_mcu(): slide PLL n to
+ * @dds (CON1[20:0]) while its consumer keeps running from it.
+ */
+static int fh_hop(struct mcu_clk_ctx *c, int n, u32 dds, u32 *con1_out)
+{
+	u32 con1, mon = 0;
+	int ret, i;
+
+	ret = fh_channel_init(c, n);
+	if (ret)
+		return ret;
+
+	/* disable SSC, DVFS mode and hopping control */
+	ret = fh_write(c, FH_CFG(n), 0, ~0U);
+	/* 1. sync the PLL's current DDS into the hopper */
+	if (!ret) {
+		con1 = fh_read(c, ARMCAXPLL_CON1(n));
+		ret = fh_write(c, FH_DDS(n), (con1 & CON1_DDS) | FH_PCW_CHG, CON1_DDS);
+	}
+	/* 2. DVFS mode + hopping control */
+	if (!ret)
+		ret = fh_write(c, FH_CFG(n), FH_SFSTRX_EN | FH_FHCTLX_EN, ~0U);
+	if (!ret)
+		ret = fh_write(c, FH_SLOPE0, FH_SLOPE0_VAL, ~0U);
+	/* 3. hand the PLL to the hopper */
+	if (!ret)
+		ret = fh_set_bit(c, FH_HP_EN, BIT(n), true);
+	/* 4. request the target DDS */
+	if (!ret)
+		ret = fh_write(c, FH_DVFS(n), dds | FH_PCW_CHG, CON1_DDS);
+	if (ret)
+		goto out_release;
+
+	/* 4.1 wait for the hopper to arrive */
+	for (i = 0; i < FH_WAIT_TRIES; i++) {
+		mon = fh_read(c, FH_MON(n)) & CON1_DDS;
+		if (mon == dds)
+			break;
+		udelay(10);
+	}
+	if (mon != dds) {
+		pr_err("clk-mt6797-mcu: FHCTL%d hop to DDS 0x%x stuck at 0x%x\n",
+		       n, dds, mon);
+		ret = -ETIMEDOUT;
+		/* still write back where it is, so CON1 matches the PLL */
+	}
+
+	/* 5. write the reached DDS back into the PLL (same posdiv) */
+	con1 = fh_read(c, ARMCAXPLL_CON1(n));
+	con1 = (con1 & 0xffe00000) | mon | FH_PCW_CHG;
+	if (!fh_write(c, ARMCAXPLL_CON1(n), con1, CON1_DDS) && con1_out)
+		*con1_out = con1;
+
+out_release:
+	/* 6. back to register control, hopper off */
+	fh_set_bit(c, FH_HP_EN, BIT(n), false);
+	fh_write(c, FH_CFG(n), 0, ~0U);
+	return ret;
 }
 
 static bool muxsel_off_pll(u32 muxsel)
@@ -268,14 +433,33 @@ static int mcu_pll_set_rate(struct clk_hw *hw, unsigned long rate, unsigned long
 	dds = mcu_pll_dds(rate, shift, parent_rate);
 
 	spin_lock_irqsave(&c->lock, flags);
-	/* refuse to retune a PLL its cluster is running from */
+	/*
+	 * Refuse to retune a PLL its cluster is running from, except the CCI:
+	 * that one hops (vendor FHCTL) when the posdiv does not change.
+	 */
 	ret = mcu_sema_get(c);
 	if (!ret) {
 		ndelay(200);
 		muxsel = readl(c->base + ARMPLLDIV_MUXSEL);
-		mcu_sema_put(c);
-		if (((muxsel >> mux_shift[p->idx]) & 0x3) == MUX_ARMPLL)
+		if (((muxsel >> mux_shift[p->idx]) & 0x3) == MUX_ARMPLL) {
+			u32 cur = readl(c->base + ARMCAXPLL_CON1(p->idx));
+
+			if (p->idx == MCU_PLL_CCI &&
+			    ((cur & CON1_POSDIV) >> 24) == shift) {
+				ret = fh_hop(c, p->idx, dds, &con1);
+				mcu_sema_put(c);
+				spin_unlock_irqrestore(&c->lock, flags);
+				if (ret)
+					pr_err("clk-mt6797-mcu: %s hop -> %lu Hz failed: %d\n",
+					       clk_hw_get_name(hw), rate, ret);
+				else
+					pr_debug("clk-mt6797-mcu: %s hopped -> %lu Hz (CON1 0x%08x)\n",
+						 clk_hw_get_name(hw), rate, con1);
+				return ret;
+			}
 			ret = -EBUSY;
+		}
+		mcu_sema_put(c);
 	}
 	if (!ret)
 		ret = mcu_rmw_locked(c, ARMCAXPLL_CON1(p->idx),
