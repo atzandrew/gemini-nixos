@@ -333,6 +333,11 @@
         mt6351-gauge = eval.pkgs.callPackage ./devices/planet-geminipda/kernel/modules/mt6351-gauge {
           kernel = eval.pkgs.callPackage ./devices/planet-geminipda/kernel { };
         };
+        # MT6351 ACCDET headset jack detection (vendor EINT_IRQ port,
+        # docs/geminipda-jack-detect.md). Light build + DTB compile check.
+        mt6351-accdet = eval.pkgs.callPackage ./devices/planet-geminipda/kernel/modules/mt6351-accdet {
+          kernel = eval.pkgs.callPackage ./devices/planet-geminipda/kernel { };
+        };
       };
 
       # x86_64 host builds of the Rust apps — the nested dev loop runs on
