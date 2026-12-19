@@ -191,15 +191,20 @@ static void matrix_keypad_scan(struct work_struct *work)
 	/* Enable IRQs again, or schedule the next scan when polling */
 	spin_lock_irq(&keypad->lock);
 	keypad->scan_pending = false;
-	if (pdata->poll_interval_ms) {
-		if (!keypad->stopped)
-			schedule_delayed_work(&keypad->work,
-				msecs_to_jiffies(READ_ONCE(poll_ms) ?:
-						 pdata->poll_interval_ms));
-	} else {
-		enable_row_irqs(keypad);
-	}
+	if (pdata->poll_interval_ms && !keypad->stopped)
+		schedule_delayed_work(&keypad->work,
+			msecs_to_jiffies(READ_ONCE(poll_ms) ?:
+					 pdata->poll_interval_ms));
 	spin_unlock_irq(&keypad->lock);
+
+	/*
+	 * Outside the spinlock: the row lines may sit on a slow-bus irqchip
+	 * (the Gemini's AW9523B is on I2C), whose enable_irq() writes the
+	 * chip's mask register and sleeps. The row IRQs are still disabled
+	 * here, so nothing can race us between the unlock and this.
+	 */
+	if (!pdata->poll_interval_ms)
+		enable_row_irqs(keypad);
 }
 
 static irqreturn_t matrix_keypad_interrupt(int irq, void *id)
@@ -214,16 +219,21 @@ static irqreturn_t matrix_keypad_interrupt(int irq, void *id)
 	 * scan already. In that case we should not try to
 	 * disable IRQs again.
 	 */
-	if (unlikely(keypad->scan_pending || keypad->stopped))
-		goto out;
-
-	disable_row_irqs(keypad);
+	if (unlikely(keypad->scan_pending || keypad->stopped)) {
+		spin_unlock_irqrestore(&keypad->lock, flags);
+		return IRQ_HANDLED;
+	}
 	keypad->scan_pending = true;
+	spin_unlock_irqrestore(&keypad->lock, flags);
+
+	/*
+	 * Outside the spinlock, for slow-bus irqchips (see matrix_keypad_scan).
+	 * scan_pending keeps the other row IRQs out until the scan is done;
+	 * the scan is queued only after the IRQs are off.
+	 */
+	disable_row_irqs(keypad);
 	schedule_delayed_work(&keypad->work,
 		msecs_to_jiffies(keypad->pdata->debounce_ms));
-
-out:
-	spin_unlock_irqrestore(&keypad->lock, flags);
 	return IRQ_HANDLED;
 }
 
