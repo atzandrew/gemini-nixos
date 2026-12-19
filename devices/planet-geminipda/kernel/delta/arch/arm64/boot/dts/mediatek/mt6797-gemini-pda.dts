@@ -1911,6 +1911,22 @@
 					regulator-min-microvolt = <3000000>;
 					regulator-max-microvolt = <3000000>;
 				};
+
+				/*
+				 * Vibrator motor LDO (docs/geminipda-
+				 * vibrator.md). Pinned to the stock 2.8 V:
+				 * vendor vibrator@0 vib_vol = <5> ->
+				 * RG_VIBR_VOSEL = 5 (applied at probe, like
+				 * the vendor vibr_power_set() at init).
+				 * Enable delay 44 us = vendor mt6797.dtsi
+				 * ldo_vibr regulator-enable-ramp-delay.
+				 */
+				mt6351_vibr_reg: vibr {
+					regulator-name = "vibr";
+					regulator-min-microvolt = <2800000>;
+					regulator-max-microvolt = <2800000>;
+					regulator-enable-ramp-delay = <44>;
+				};
 			};
 		};
 
@@ -2038,6 +2054,28 @@
 		interrupts = <GIC_SPI 283 IRQ_TYPE_LEVEL_LOW>;
 		clocks = <&infrasys CLK_INFRA_AP_DMA>;
 		clock-names = "wifi-dma";
+	};
+};
+
+/*
+ * --- Vibrator motor (docs/geminipda-vibrator.md) ---
+ *
+ * Stock: aeon6797_6m_n.dts vibrator@0 { compatible = "mediatek,vibrator";
+ * vib_timer = <25>; vib_limit = <9>; vib_vol = <5>; } driven by
+ * drivers/misc/mediatek/vibrator (timed_output "vibrator"): the motor
+ * hangs directly on the MT6351 VIBR LDO, VOSEL 5 = 2.8 V, on/off = only
+ * RG_VIBR_EN. Mainline equivalent: regulator-haptic on that LDO -> an
+ * input FF_RUMBLE device ("regulator-haptic"). min == max = 2.8 V, so
+ * like stock there is no strength control: any non-zero magnitude runs
+ * the motor at 2.8 V. vib_timer/vib_limit (10..24 ms pulses stretched
+ * to 25 ms) and the 15 s cap have no DT equivalent; see the doc.
+ */
+/ {
+	vibrator: vibrator {
+		compatible = "regulator-haptic";
+		haptic-supply = <&mt6351_vibr_reg>;
+		min-microvolt = <2800000>;
+		max-microvolt = <2800000>;
 	};
 };
 
