@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Planet Gemini PDA: motion and ambient-light/proximity sensors on i2c1
+ * (vendor I2C channel 1, i2c@11008000), as IIO devices.
+ *
+ * Source of every value: the stock Android 8.1 DTB appended to this
+ * unit's boot partition (Gemini-8.1-Planet-04162019-V2) and the Gemini
+ * 3.18 vendor kernel (gemian/gemini-linux-kernel-3.18,
+ * aeon6797_6m_n_defconfig, aeon6797_6m_n.dws, drivers/misc/mediatek/
+ * {accelerometer,gyroscope,alsps}). See docs/geminipda-sensors.md.
+ *
+ * The stock kernel builds two IMU drivers and keeps whichever probes
+ * (MTK "auto detect"): LSM6DS3 (CONFIG_MTK_LSM6DS3A_NEW/LSM6DS3G_NEW) and
+ * BMI160 (CONFIG_MTK_BMI160_ACC/GYRO). The DT nodes it binds to sit at
+ * gsensor@6a/gyro@6b and gsensor_bmi160@68/gyro_bmi160@69, but both
+ * vendor drivers overwrite client->addr in probe: lsm6ds3 -> 0x6B,
+ * bmi160 -> 0x69. Those are the real chip addresses, so one node per
+ * chip here, at those addresses. Whichever chip is not fitted fails
+ * its WHO_AM_I / CHIP_ID check and is left unbound, as on stock.
+ *
+ * Interrupts: stock polls the IMUs (the gyro "EINT" pin GPIO65 is muxed
+ * to plain GPIO with pull-down in the stock gyropincfg, and the
+ * accelerometer/gyro drivers use the MTK sensor-HAL timer), so no
+ * interrupts here either; both IIO drivers support raw reads without
+ * one. The ALS/PS chip has its INT on GPIO88 = EINT11 (dws: "ALS",
+ * level, active-low, no debounce; stock alspspincfg: EINT11 function,
+ * pull-up) and stock runs the proximity part interrupt-driven
+ * (polling_mode_ps = 0, polling_mode_als = 1), so it gets EINT11.
+ *
+ * mount-matrix = the vendor "direction" (hwmsen_get_convert map[],
+ * out[map[i]] = sign[i] * raw[i]) written as the IIO matrix
+ * (corrected = M * raw, rows = device x, y, z), i.e. the same axes
+ * stock Android reported:
+ *   LSM6DS3 direction 6: sign { 1,-1,-1}, map {0,1,2}
+ *   BMI160  direction 7: sign {-1,-1,-1}, map {1,0,2}
+ * Gyro and accelerometer use the same direction for each chip.
+ *
+ * Not described (no mainline driver or not fitted on stock): MEMSIC
+ * MMC3530KJ magnetometer @0x30 (stock DT has it, no mainline driver),
+ * BMP280 @0x77 and HTS221 @0x5f (in the vendor DT but not built in
+ * aeon6797_6m_n_defconfig).
+ */
+
+&pio {
+	alsps_pins: alsps-pins {
+		pins-int {
+			pinmux = <MT6797_GPIO88__FUNC_EINT11>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+};
+
+&i2c1 {
+	/* ST LSM6DS3 6-axis IMU (stock cust_accel@0 / cust_gyro@0) */
+	imu@6b {
+		compatible = "st,lsm6ds3";
+		reg = <0x6b>;
+		mount-matrix = "1",  "0",  "0",
+			       "0", "-1",  "0",
+			       "0",  "0", "-1";
+	};
+
+	/* Bosch BMI160 6-axis IMU (stock cust_accel@1 / cust_gyro@1) */
+	imu@69 {
+		compatible = "bosch,bmi160";
+		reg = <0x69>;
+		mount-matrix =  "0", "-1",  "0",
+			       "-1",  "0",  "0",
+				"0",  "0", "-1";
+	};
+
+	/*
+	 * Sensortek STK3x1x ALS + proximity (stock alsps@48,
+	 * CONFIG_MTK_STK3X1X_NEW). The stk3310 driver (delta) accepts the
+	 * vendor's PID families and programs the stock control registers.
+	 */
+	light-sensor@48 {
+		compatible = "sensortek,stk3311";
+		reg = <0x48>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&alsps_pins>;
+		interrupts-extended = <&pio 11 IRQ_TYPE_EDGE_FALLING>;
+		proximity-near-level = <50>;
+	};
+};
