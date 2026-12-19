@@ -921,16 +921,23 @@
 	status = "okay";
 
 	/*
-	 * [atzero unit, 2026-10-01] This unit is the OTHER Gemini panel
-	 * variant: i2cdetect on i2c4 shows only 0x53 (Solomon SSD2092),
-	 * nothing at 0x62. The Novatek node is disabled and the SSD2092
-	 * node below enabled. To build for a Novatek unit, swap the two
-	 * status lines back (both nodes claim CTP_RST/GPIO68).
+	 * Both Gemini panel variants are described and enabled; the one that
+	 * answers wins. Novatek NT36672/NT36772 TDDI units have the touch at
+	 * 0x62, Solomon SSD2092 (AUO) units at 0x53 (atzero unit,
+	 * 2026-10-01: only 0x53). Both nodes claim CTP_RST/GPIO68:
+	 * - novatek-nt36xxx is linked (and so probes) before ssd2092, and
+	 *   the 0x62 node comes first. It takes GPIO68 deasserted (no reset
+	 *   pulse) and attaches only if the chip is already running.
+	 * - Novatek unit: it keeps GPIO68, so ssd2092's devm_gpiod_get()
+	 *   fails with -EBUSY before its reset pulse; nothing touches the
+	 *   LK-initialised TDDI.
+	 * - Solomon unit: 0x62 does not answer, the probe fails and devm
+	 *   releases GPIO68; ssd2092 then probes as before.
 	 */
 	touchscreen@62 {
 		compatible = "novatek,nt36772-ts";
 		reg = <0x62>;	/* vendor DTB cap_touch@62 */
-		status = "disabled";
+		status = "okay";
 		reset-gpios = <&pio 68 GPIO_ACTIVE_LOW>;	/* CTP_RST */
 		vcc-supply = <&touch_vcc>;
 		iovcc-supply = <&vdd_fixed_1v8>;
