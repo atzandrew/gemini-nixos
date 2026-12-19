@@ -2098,6 +2098,37 @@
 };
 
 /*
+ * --- Headset jack detection: MT6351 ACCDET (docs/geminipda-jack-detect.md) ---
+ *
+ * Out-of-tree module kernel/modules/mt6351-accdet (vendor 3.18
+ * drivers/misc/mediatek/accdet/mt6797 port). The stock kernel is built with
+ * CONFIG_ACCDET_EINT_IRQ=y: the plug is seen by the PMIC's own ACCDET EINT
+ * comparator, so the AP pin the vendor board DTS also lists (GPIO92 =
+ * EINT15, "state_eint_as_int", only used by CONFIG_ACCDET_EINT) is not
+ * needed and not claimed here. Values = vendor aeon6797_6m_n.dts &accdet,
+ * same property names (the driver reads them as the vendor
+ * accdet_get_dts_data() does). The PMIC EINT polarity is the vendor
+ * default (level low); "mediatek,eint-level-high" would flip it.
+ * Placed under &pwrap like mt6351-sound / -keys / -rtc (pwrap regmap).
+ */
+&pwrap {
+	mt6351_accdet: mt6351-accdet {
+		compatible = "mediatek,mt6351-accdet";
+		accdet-mic-vol = <7>;
+		/* pwm_width pwm_thresh fall_delay rise_delay deb0 deb1 deb3 */
+		headset-mode-setting = <0x500 0x500 1 0x1f0 0x800 0x800 0x20>;
+		accdet-plugout-debounce = <1>;
+		/* 1: ACC mode, 2: low cost w/o in bias, 6: low cost w/ in bias */
+		accdet-mic-mode = <1>;
+		/* 0 -- MD_MAX -- UP_MAX -- DW_MAX (mV) */
+		headset-three-key-threshold = <0 80 220 400>;
+		/* 0 -- MD_MAX -- VOICE_MAX -- UP_MAX -- DW_MAX (mV), unused
+		 * (CONFIG_FOUR_KEY_HEADSET off in the stock defconfig) */
+		headset-four-key-threshold = <0 58 121 192 400>;
+	};
+};
+
+/*
  * --- Right-hand USB-C port: MUSB host (B-19 right-port workstream) ---
  *
  * The right port is driven by a SEPARATE legacy controller, not the
