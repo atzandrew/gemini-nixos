@@ -303,10 +303,9 @@
 	 * 8 rows (P0_0..P0_7 of AW9523B) × 7 columns (P1_0..P1_6).
 	 * Keymap derived from vendor: drivers/misc/mediatek/aw9523/aw9523_key.c.
 	 *
-	 * poll-interval: scan-driven, not IRQ-driven — the AW9523B INT line
-	 * (GPIO87/EINT10) is unusable until pinctrl-mt6797 gains EINT
-	 * support (blockers.md B-11). Needs the matrix_keypad polling-mode
-	 * patch (patches/v6.6/input/0001). Drop when B-11 is fixed.
+	 * Interrupt-driven, as the vendor: no poll-interval, so
+	 * matrix_keypad takes the row lines' interrupts from the AW9523B
+	 * irqchip (its INT on EINT10) and scans only when a key changes.
 	 */
 	keyboard {
 		compatible = "gpio-matrix-keypad";
@@ -332,7 +331,6 @@
 
 		debounce-delay-ms = <5>;
 		col-scan-delay-us = <2>;
-		poll-interval = <20>;
 
 		/*
 		 * matrix_keypad is a legacy-GPIO driver: it IGNORES the
@@ -1013,13 +1011,13 @@
 	 * leaves it low, holding the chip in reset, so the driver's
 	 * reset-gpios deassert at probe is mandatory.
 	 *
-	 * No interrupt-parent/interrupts: mainline pinctrl-mt6797 has no
-	 * EINT support (blockers.md B-11), so GPIO87/EINT10 cannot deliver
-	 * and the driver's irqchip half stays unused (client->irq == 0 is
-	 * a supported configuration). Restore
-	 *   interrupt-parent = <&pio>; interrupts = <87 IRQ_TYPE_LEVEL_LOW>;
-	 *   interrupt-controller; #interrupt-cells = <2>;
-	 * when B-11 is fixed.
+	 * INT on EINT10, level-low, as the vendor runs it (stock DT
+	 * "mediatek,aw9523-eint": GPIO 0x57 = 87, type 8 = level low;
+	 * aw9523_key.c scans only after that interrupt). The chip holds
+	 * INT low until the input registers are read, which the driver's
+	 * threaded handler does. (Until 2026-12 there was no EINT support,
+	 * blockers.md B-11, and the keyboard was polled over I2C every
+	 * 20 ms: ~2300 I2C interrupts a second with no key down.)
 	 *
 	 * pinctrl-0 = <&aw9523b_pins> applies the SHDN/GPIO58 output-high
 	 * pinmux and, critically, the GPIO87/INT bias-pull-up (matches the
@@ -1034,6 +1032,9 @@
 		reset-gpios = <&pio 58 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&aw9523b_pins>;
+		interrupts-extended = <&pio 10 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
 		gpio-controller;
 		#gpio-cells = <2>;
 		status = "okay";
@@ -2313,15 +2314,16 @@
  * Lid (Hall) sensor. Vendor: drivers/input/hall/hall.c + DWS
  * (aeon6797_6m_n.dws): HALL = EINT5 on GPIO66, level, polarity low,
  * 64 ms debounce, pin pulled up -> magnet near (lid closed) pulls the
- * line low. The vendor driver reported SW_LID through the keypad's
- * input device. pinctrl-mt6797 has no EINT yet (B-11), so poll the
- * pin as a plain GPIO with gpio-keys-polled instead; switch to
- * gpio-keys with an interrupt once EINT lands.
+ * line low. Stock Android (3.18, mtk-hall) took it as EINT5, level
+ * low, 64 ms debounce (vendor DT node "hall": interrupts = <66 8>,
+ * debounce = <66 64000>) and published it as switch-class "hall", not
+ * SW_LID. With EINT in pinctrl-mt6797 (B-11) it is a gpio-keys
+ * interrupt here; GPIO DIN still reads the pin in its EINT5 function.
  */
 &pio {
 	hall_pins: hall {
 		pins-hall {
-			pinmux = <MT6797_GPIO66__FUNC_GPIO66>;
+			pinmux = <MT6797_GPIO66__FUNC_EINT5>;
 			input-enable;
 			bias-pull-up;
 		};
@@ -2330,10 +2332,9 @@
 
 / {
 	lid-switch {
-		compatible = "gpio-keys-polled";
+		compatible = "gpio-keys";
 		pinctrl-names = "default";
 		pinctrl-0 = <&hall_pins>;
-		poll-interval = <200>;
 
 		lid {
 			label = "Lid";
@@ -2341,6 +2342,7 @@
 			linux,input-type = <EV_SW>;
 			linux,code = <SW_LID>;
 			debounce-interval = <64>;
+			wakeup-source;
 		};
 	};
 };
