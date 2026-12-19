@@ -467,6 +467,7 @@
  *    voltage scaling (vsram_b + vproc2): a72dvfs2.
  */
 &cpu0 {
+	mediatek,cci = <&cci>;
 	clocks = <&mcumixedsys CLK_MCU_LL_SEL>, <&apmixedsys CLK_APMIXED_MAINPLL>;
 	clock-names = "cpu", "intermediate";
 	operating-points-v2 = <&cluster0_opp>;
@@ -474,6 +475,7 @@
 	sram-supply = <&vsram_l>;
 };
 &cpu1 {
+	mediatek,cci = <&cci>;
 	clocks = <&mcumixedsys CLK_MCU_LL_SEL>, <&apmixedsys CLK_APMIXED_MAINPLL>;
 	clock-names = "cpu", "intermediate";
 	operating-points-v2 = <&cluster0_opp>;
@@ -481,6 +483,7 @@
 	sram-supply = <&vsram_l>;
 };
 &cpu2 {
+	mediatek,cci = <&cci>;
 	clocks = <&mcumixedsys CLK_MCU_LL_SEL>, <&apmixedsys CLK_APMIXED_MAINPLL>;
 	clock-names = "cpu", "intermediate";
 	operating-points-v2 = <&cluster0_opp>;
@@ -488,6 +491,7 @@
 	sram-supply = <&vsram_l>;
 };
 &cpu3 {
+	mediatek,cci = <&cci>;
 	clocks = <&mcumixedsys CLK_MCU_LL_SEL>, <&apmixedsys CLK_APMIXED_MAINPLL>;
 	clock-names = "cpu", "intermediate";
 	operating-points-v2 = <&cluster0_opp>;
@@ -495,6 +499,7 @@
 	sram-supply = <&vsram_l>;
 };
 &cpu4 {
+	mediatek,cci = <&cci>;
 	clocks = <&mcumixedsys CLK_MCU_L_SEL>, <&apmixedsys CLK_APMIXED_MAINPLL>;
 	clock-names = "cpu", "intermediate";
 	operating-points-v2 = <&cluster1_opp>;
@@ -502,6 +507,7 @@
 	sram-supply = <&vsram_l>;
 };
 &cpu5 {
+	mediatek,cci = <&cci>;
 	clocks = <&mcumixedsys CLK_MCU_L_SEL>, <&apmixedsys CLK_APMIXED_MAINPLL>;
 	clock-names = "cpu", "intermediate";
 	operating-points-v2 = <&cluster1_opp>;
@@ -509,6 +515,7 @@
 	sram-supply = <&vsram_l>;
 };
 &cpu6 {
+	mediatek,cci = <&cci>;
 	clocks = <&mcumixedsys CLK_MCU_L_SEL>, <&apmixedsys CLK_APMIXED_MAINPLL>;
 	clock-names = "cpu", "intermediate";
 	operating-points-v2 = <&cluster1_opp>;
@@ -516,6 +523,7 @@
 	sram-supply = <&vsram_l>;
 };
 &cpu7 {
+	mediatek,cci = <&cci>;
 	clocks = <&mcumixedsys CLK_MCU_L_SEL>, <&apmixedsys CLK_APMIXED_MAINPLL>;
 	clock-names = "cpu", "intermediate";
 	operating-points-v2 = <&cluster1_opp>;
@@ -523,44 +531,162 @@
 	sram-supply = <&vsram_l>;
 };
 &cpu8 {
+	mediatek,cci = <&cci>;
 	clocks = <&mcumixedsys CLK_MCU_B_SEL>, <&apmixedsys CLK_APMIXED_MAINPLL>;
 	clock-names = "cpu", "intermediate";
 	operating-points-v2 = <&cluster2_opp>;
 };
-&cpu9 { operating-points-v2 = <&cluster2_opp>; };
+&cpu9 {
+	mediatek,cci = <&cci>;
+	operating-points-v2 = <&cluster2_opp>;
+};
 
 / {
+	/*
+	 * CCI (MCSI bus, 2026-12-14): vendor rule (mt_cpufreq.c
+	 * _calc_new_cci_opp_idx): CCI target = max(LL, L, B) / 2, VPROC1 =
+	 * max(V_LL, V_L, V_CCI), then the CCI runs at the fastest SB point
+	 * under that voltage. Expressed with required-opps: a CPU OPP at vendor
+	 * index i requires CCI index i (the same VPROC1 voltage; always >= half
+	 * the CPU rate), an A72 OPP the smallest CCI rate >= half its rate. The
+	 * passive governor takes the highest requirement across all clusters.
+	 * Retuned by FHCTL hopping (clk-mt6797-mcu), no intermediate clock.
+	 * Points below 611 MHz need CKDIV (/2) and are left out, so VPROC1
+	 * stays >= 1.00 V as before.
+	 */
+	cci: cci {
+		compatible = "mediatek,mt6797-cci";
+		clocks = <&mcumixedsys CLK_MCU_CCI_SEL>;
+		clock-names = "cci";
+		operating-points-v2 = <&cci_opp>;
+		proc-supply = <&vproc1>;
+		sram-supply = <&vsram_l>;
+	};
+
+	cci_opp: opp-table-cci {	/* vendor SB CCI table, index 0..9 */
+		compatible = "operating-points-v2";
+		opp-shared;
+		cci_opp0: opp-988000000 {
+			opp-hz = /bits/ 64 <988000000>;
+			opp-microvolt = <1200000>;
+		};
+		cci_opp1: opp-975000000 {
+			opp-hz = /bits/ 64 <975000000>;
+			opp-microvolt = <1190000>;
+		};
+		cci_opp2: opp-936000000 {
+			opp-hz = /bits/ 64 <936000000>;
+			opp-microvolt = <1170000>;
+		};
+		cci_opp3: opp-910000000 {
+			opp-hz = /bits/ 64 <910000000>;
+			opp-microvolt = <1150000>;
+		};
+		cci_opp4: opp-884000000 {
+			opp-hz = /bits/ 64 <884000000>;
+			opp-microvolt = <1140000>;
+		};
+		cci_opp5: opp-845000000 {
+			opp-hz = /bits/ 64 <845000000>;
+			opp-microvolt = <1130000>;
+		};
+		cci_opp6: opp-819000000 {
+			opp-hz = /bits/ 64 <819000000>;
+			opp-microvolt = <1100000>;
+		};
+		cci_opp7: opp-754000000 {
+			opp-hz = /bits/ 64 <754000000>;
+			opp-microvolt = <1070000>;
+		};
+		cci_opp8: opp-676000000 {
+			opp-hz = /bits/ 64 <676000000>;
+			opp-microvolt = <1040000>;
+		};
+		cci_opp9: opp-611000000 {
+			opp-hz = /bits/ 64 <611000000>;
+			opp-microvolt = <1000000>;
+		};
+	};
+
 	cluster0_opp: opp-table-cluster0 {	/* LL, cpu0-3 */
 		compatible = "operating-points-v2";
 		opp-shared;
 		opp-624000000 {
 			opp-hz = /bits/ 64 <624000000>;
+			required-opps = <&cci_opp9>;
 			opp-microvolt = <1000000>;	/* SB 900 mV, CCI floor */
 			clock-latency-ns = <500000>;
 		};
 		opp-715000000 {
 			opp-hz = /bits/ 64 <715000000>;
+			required-opps = <&cci_opp9>;
 			opp-microvolt = <1000000>;	/* SB 940 mV, CCI floor */
 			clock-latency-ns = <500000>;
 		};
 		opp-806000000 {
 			opp-hz = /bits/ 64 <806000000>;
+			required-opps = <&cci_opp9>;
 			opp-microvolt = <1000000>;	/* SB 970 mV, CCI floor */
 			clock-latency-ns = <500000>;
 		};
 		opp-897000000 {
 			opp-hz = /bits/ 64 <897000000>;
+			required-opps = <&cci_opp9>;
 			opp-microvolt = <1000000>;
 			clock-latency-ns = <500000>;
 		};
 		opp-1014000000 {
 			opp-hz = /bits/ 64 <1014000000>;
+			required-opps = <&cci_opp8>;
 			opp-microvolt = <1040000>;
 			clock-latency-ns = <500000>;
 		};
 		opp-1118000000 {
 			opp-hz = /bits/ 64 <1118000000>;
+			required-opps = <&cci_opp7>;
 			opp-microvolt = <1070000>;
+			clock-latency-ns = <500000>;
+		};
+		opp-1222000000 {	/* SB idx 6 */
+			opp-hz = /bits/ 64 <1222000000>;
+			required-opps = <&cci_opp6>;
+			opp-microvolt = <1100000>;
+			clock-latency-ns = <500000>;
+		};
+		opp-1274000000 {	/* SB idx 5 */
+			opp-hz = /bits/ 64 <1274000000>;
+			required-opps = <&cci_opp5>;
+			opp-microvolt = <1130000>;
+			clock-latency-ns = <500000>;
+		};
+		opp-1339000000 {	/* SB idx 4 */
+			opp-hz = /bits/ 64 <1339000000>;
+			required-opps = <&cci_opp4>;
+			opp-microvolt = <1140000>;
+			clock-latency-ns = <500000>;
+		};
+		opp-1391000000 {	/* SB idx 3 */
+			opp-hz = /bits/ 64 <1391000000>;
+			required-opps = <&cci_opp3>;
+			opp-microvolt = <1150000>;
+			clock-latency-ns = <500000>;
+		};
+		opp-1443000000 {	/* SB idx 2 */
+			opp-hz = /bits/ 64 <1443000000>;
+			required-opps = <&cci_opp2>;
+			opp-microvolt = <1170000>;
+			clock-latency-ns = <500000>;
+		};
+		opp-1495000000 {	/* SB idx 1 */
+			opp-hz = /bits/ 64 <1495000000>;
+			required-opps = <&cci_opp1>;
+			opp-microvolt = <1190000>;
+			clock-latency-ns = <500000>;
+		};
+		opp-1547000000 {	/* SB idx 0 */
+			opp-hz = /bits/ 64 <1547000000>;
+			required-opps = <&cci_opp0>;
+			opp-microvolt = <1200000>;
 			clock-latency-ns = <500000>;
 		};
 	};
@@ -576,81 +702,97 @@
 		opp-shared;
 		opp-338000000 {
 			opp-hz = /bits/ 64 <338000000>;
+			required-opps = <&cci_opp9>;
 			status = "disabled";
 			opp-microvolt = <800000>;
 		};
 		opp-676000000 {
 			opp-hz = /bits/ 64 <676000000>;
+			required-opps = <&cci_opp9>;
 			status = "disabled";
 			opp-microvolt = <850000>;
 		};
 		opp-845000000 {
 			opp-hz = /bits/ 64 <845000000>;
+			required-opps = <&cci_opp9>;
 			clock-latency-ns = <500000>;
 			opp-microvolt = <880000>;
 		};
 		opp-1001000000 {
 			opp-hz = /bits/ 64 <1001000000>;
+			required-opps = <&cci_opp9>;
 			clock-latency-ns = <500000>;
 			opp-microvolt = <900000>;
 		};
 		opp-1131000000 {
 			opp-hz = /bits/ 64 <1131000000>;
+			required-opps = <&cci_opp9>;
 			clock-latency-ns = <500000>;
 			opp-microvolt = <930000>;
 		};
 		opp-1378000000 {
 			opp-hz = /bits/ 64 <1378000000>;
+			required-opps = <&cci_opp7>;
 			clock-latency-ns = <500000>;
 			opp-microvolt = <980000>;
 		};
 		opp-1495000000 {
 			opp-hz = /bits/ 64 <1495000000>;
+			required-opps = <&cci_opp7>;
 			clock-latency-ns = <500000>;
 			opp-microvolt = <1000000>;
 		};
 		opp-1677000000 {
 			opp-hz = /bits/ 64 <1677000000>;
+			required-opps = <&cci_opp5>;
 			status = "disabled";
 			opp-microvolt = <1040000>;
 		};
 		opp-1885000000 {
 			opp-hz = /bits/ 64 <1885000000>;
+			required-opps = <&cci_opp1>;
 			status = "disabled";
 			opp-microvolt = <1080000>;
 		};
 		opp-2093000000 {
 			opp-hz = /bits/ 64 <2093000000>;
+			required-opps = <&cci_opp0>;
 			status = "disabled";
 			opp-microvolt = <1110000>;
 		};
 		opp-2158000000 {
 			opp-hz = /bits/ 64 <2158000000>;
+			required-opps = <&cci_opp0>;
 			status = "disabled";
 			opp-microvolt = <1130000>;
 		};
 		opp-2223000000 {
 			opp-hz = /bits/ 64 <2223000000>;
+			required-opps = <&cci_opp0>;
 			status = "disabled";
 			opp-microvolt = <1140000>;
 		};
 		opp-2262000000 {
 			opp-hz = /bits/ 64 <2262000000>;
+			required-opps = <&cci_opp0>;
 			status = "disabled";
 			opp-microvolt = <1150000>;
 		};
 		opp-2327000000 {
 			opp-hz = /bits/ 64 <2327000000>;
+			required-opps = <&cci_opp0>;
 			status = "disabled";
 			opp-microvolt = <1160000>;
 		};
 		opp-2431000000 {
 			opp-hz = /bits/ 64 <2431000000>;
+			required-opps = <&cci_opp0>;
 			status = "disabled";
 			opp-microvolt = <1170000>;
 		};
 		opp-2587000000 {
 			opp-hz = /bits/ 64 <2587000000>;
+			required-opps = <&cci_opp0>;
 			status = "disabled";
 			opp-microvolt = <1200000>;
 		};
@@ -661,32 +803,86 @@
 		opp-shared;
 		opp-650000000 {
 			opp-hz = /bits/ 64 <650000000>;
+			required-opps = <&cci_opp9>;
 			opp-microvolt = <1000000>;	/* SB 850 mV, CCI floor */
 			clock-latency-ns = <500000>;
 		};
 		opp-832000000 {
 			opp-hz = /bits/ 64 <832000000>;
+			required-opps = <&cci_opp9>;
 			opp-microvolt = <1000000>;	/* SB 900 mV, CCI floor */
 			clock-latency-ns = <500000>;
 		};
 		opp-962000000 {
 			opp-hz = /bits/ 64 <962000000>;
+			required-opps = <&cci_opp9>;
 			opp-microvolt = <1000000>;	/* SB 940 mV, CCI floor */
 			clock-latency-ns = <500000>;
 		};
 		opp-1092000000 {
 			opp-hz = /bits/ 64 <1092000000>;
+			required-opps = <&cci_opp9>;
 			opp-microvolt = <1000000>;	/* SB 970 mV, CCI floor */
 			clock-latency-ns = <500000>;
 		};
 		opp-1209000000 {
 			opp-hz = /bits/ 64 <1209000000>;
+			required-opps = <&cci_opp9>;
 			opp-microvolt = <1000000>;
 			clock-latency-ns = <500000>;
 		};
 		opp-1352000000 {
 			opp-hz = /bits/ 64 <1352000000>;
+			required-opps = <&cci_opp8>;
 			opp-microvolt = <1040000>;
+			clock-latency-ns = <500000>;
+		};
+		opp-1495000000 {	/* SB idx 7 */
+			opp-hz = /bits/ 64 <1495000000>;
+			required-opps = <&cci_opp7>;
+			opp-microvolt = <1070000>;
+			clock-latency-ns = <500000>;
+		};
+		opp-1625000000 {	/* SB idx 6 */
+			opp-hz = /bits/ 64 <1625000000>;
+			required-opps = <&cci_opp6>;
+			opp-microvolt = <1100000>;
+			clock-latency-ns = <500000>;
+		};
+		opp-1703000000 {	/* SB idx 5 */
+			opp-hz = /bits/ 64 <1703000000>;
+			required-opps = <&cci_opp5>;
+			opp-microvolt = <1130000>;
+			clock-latency-ns = <500000>;
+		};
+		opp-1755000000 {	/* SB idx 4 */
+			opp-hz = /bits/ 64 <1755000000>;
+			required-opps = <&cci_opp4>;
+			opp-microvolt = <1140000>;
+			clock-latency-ns = <500000>;
+		};
+		opp-1820000000 {	/* SB idx 3 */
+			opp-hz = /bits/ 64 <1820000000>;
+			required-opps = <&cci_opp3>;
+			opp-microvolt = <1150000>;
+			clock-latency-ns = <500000>;
+		};
+		opp-1885000000 {	/* SB idx 2 */
+			opp-hz = /bits/ 64 <1885000000>;
+			required-opps = <&cci_opp2>;
+			opp-microvolt = <1170000>;
+			clock-latency-ns = <500000>;
+		};
+		opp-1950000000 {	/* SB idx 1 */
+			opp-hz = /bits/ 64 <1950000000>;
+			required-opps = <&cci_opp1>;
+			opp-microvolt = <1190000>;
+			clock-latency-ns = <500000>;
+		};
+		opp-2002000000 {	/* SB idx 0 */
+			opp-hz = /bits/ 64 <2002000000>;
+			required-opps = <&cci_opp0>;
+			opp-microvolt = <1200000>;
 			clock-latency-ns = <500000>;
 		};
 	};

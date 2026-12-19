@@ -519,7 +519,8 @@ opp_table:
 	if (ret)
 		goto out_disable_mux_clock;
 
-	if (info->soc_data->ccifreq_supported) {
+	/* Gemini PDA: a fixed-voltage cluster (A72) has no Vproc to remember */
+	if (info->soc_data->ccifreq_supported && info->proc_reg) {
 		info->vproc_on_boot = regulator_get_voltage(info->proc_reg);
 		if (info->vproc_on_boot < 0) {
 			ret = info->vproc_on_boot;
@@ -656,6 +657,15 @@ static int mtk_cpufreq_init(struct cpufreq_policy *policy)
 	policy->cpuinfo.transition_latency =
 		dev_pm_opp_get_max_transition_latency(info->cpu_dev);
 
+	/*
+	 * Gemini PDA: OPPs above the port's tested ceiling carry turbo-mode in
+	 * the DT. They stay out of use until /sys/devices/system/cpu/cpufreq/
+	 * boost is set (as in cpufreq-dt), so they can be brought up one step
+	 * at a time with scaling_max_freq and the default boot stays as before.
+	 */
+	if (policy_has_boost_freq(policy) && cpufreq_enable_boost_support())
+		dev_warn(info->cpu_dev, "cpu%d: no boost support\n", policy->cpu);
+
 	return 0;
 }
 
@@ -782,7 +792,11 @@ static const struct mtk_cpufreq_platform_data mt6797_platform_data = {
 	.proc_max_volt = 1200000,
 	.sram_min_volt = 1000000,
 	.sram_max_volt = 1200000,
-	.ccifreq_supported = false,
+	/*
+	 * The CCI (mtk-cci-devfreq, passive on cpufreq) shares VPROC1: until
+	 * it is bound, never go below the boot voltage (mainline behaviour).
+	 */
+	.ccifreq_supported = true,
 };
 
 static const struct mtk_cpufreq_platform_data mt7622_platform_data = {
