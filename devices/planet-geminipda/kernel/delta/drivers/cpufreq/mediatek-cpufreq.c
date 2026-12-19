@@ -657,6 +657,15 @@ static int mtk_cpufreq_init(struct cpufreq_policy *policy)
 	policy->cpuinfo.transition_latency =
 		dev_pm_opp_get_max_transition_latency(info->cpu_dev);
 
+	/*
+	 * Gemini PDA: OPPs above the port's tested ceiling carry turbo-mode in
+	 * the DT. They stay out of use until /sys/devices/system/cpu/cpufreq/
+	 * boost is set (as in cpufreq-dt), so they can be brought up one step
+	 * at a time with scaling_max_freq and the default boot stays as before.
+	 */
+	if (policy_has_boost_freq(policy) && cpufreq_enable_boost_support())
+		dev_warn(info->cpu_dev, "cpu%d: no boost support\n", policy->cpu);
+
 	return 0;
 }
 
