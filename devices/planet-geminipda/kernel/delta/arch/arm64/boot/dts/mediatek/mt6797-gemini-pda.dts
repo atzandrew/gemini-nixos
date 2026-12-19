@@ -914,6 +914,17 @@
  * Mainline i2c4_pins_a: SDA=GPIO238, SCL=GPIO239. Vendor bus config:
  * 400 kHz, mediatek,use-open-drain.
  */
+&pio {
+	/* touch CTP_INT, stock "eint@0": EINT8 function, no pull */
+	ctp_int_pins: ctp-int-pins {
+		pins-int {
+			pinmux = <MT6797_GPIO85__FUNC_EINT8>;
+			input-enable;
+			bias-disable;
+		};
+	};
+};
+
 &i2c4 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&i2c4_pins_a>;
@@ -938,6 +949,14 @@
 		compatible = "novatek,nt36772-ts";
 		reg = <0x62>;	/* vendor DTB cap_touch@62 */
 		status = "okay";
+		/*
+		 * CTP_INT: GPIO85 = EINT8, falling edge, as the stock DT
+		 * (touch@: interrupts = <85 IRQ_TYPE_EDGE_FALLING>, debounce 0;
+		 * pin "eint@0": EINT function, bias-disable).
+		 */
+		pinctrl-names = "default";
+		pinctrl-0 = <&ctp_int_pins>;
+		interrupts-extended = <&pio 8 IRQ_TYPE_EDGE_FALLING>;
 		reset-gpios = <&pio 68 GPIO_ACTIVE_LOW>;	/* CTP_RST */
 		vcc-supply = <&touch_vcc>;
 		iovcc-supply = <&vdd_fixed_1v8>;

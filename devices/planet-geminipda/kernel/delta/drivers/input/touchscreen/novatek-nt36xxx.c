@@ -16,10 +16,14 @@
  * address 0x01 (NOT a second i2c client - the target is copied into each
  * i2c_msg, exactly like the vendor CTP_I2C_READ/WRITE helpers).
  *
- * Unlike the pda-mainline draft (patches/v7.1.3/0075) this port has no
- * threaded-IRQ requirement: pinctrl-mt6797 cannot deliver the EINT on
- * CTP_INT (GPIO85) yet (docs blocker B-11), so the driver polls the event
- * buffer like the Gemini keyboard and SSD2092 touch drivers do. Reset is
+ * Event delivery, as the vendor driver: the chip pulls CTP_INT (GPIO85 =
+ * EINT8, stock DT interrupts = <85 IRQ_TYPE_EDGE_FALLING>, stock
+ * /proc/interrupts "mt-eint 8 cap_touch") when a new event frame is ready,
+ * and a threaded handler reads it. pinctrl-mt6797 delivers EINTs since the
+ * B-11 work, so the DT now gives the interrupt. Without one (or with
+ * use_irq=0) the driver falls back to polling every 15 ms: measured on the
+ * unit that gave one report per 22.6 ms on average (44 Hz, worst 124 ms),
+ * which also capped the compositor at ~45 fps while dragging. Reset is
  * I2C-only (vendor sequence below), so no reset GPIO is required either.
  *
  * The driver reports the sensor's native frame: portrait 1080x2160
@@ -36,6 +40,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/input.h>
+#include <linux/interrupt.h>
 #include <linux/input/mt.h>
 #include <linux/input/touchscreen.h>
 #include <linux/module.h>
@@ -353,6 +358,18 @@ static void nvt36xxx_poll(struct input_dev *input)
 	nvt36xxx_report_points(data, data->event);
 }
 
+static bool use_irq = true;
+module_param(use_irq, bool, 0444);
+MODULE_PARM_DESC(use_irq, "use the CTP_INT interrupt when the DT has one (0 = poll every 15 ms)");
+
+static irqreturn_t nvt36xxx_irq(int irq, void *dev_id)
+{
+	struct nvt36xxx_data *data = dev_id;
+
+	nvt36xxx_poll(data->input);
+	return IRQ_HANDLED;
+}
+
 static void nvt36xxx_disable_regulators(void *arg)
 {
 	struct nvt36xxx_data *data = arg;
@@ -484,20 +501,37 @@ static int nvt36xxx_probe(struct i2c_client *client)
 
 	data->input = input;
 
-	ret = input_setup_polling(input, nvt36xxx_poll);
-	if (ret)
-		return dev_err_probe(dev, ret, "polling setup failed\n");
-	input_set_poll_interval(input, 15);
+	if (!(use_irq && client->irq > 0)) {
+		ret = input_setup_polling(input, nvt36xxx_poll);
+		if (ret)
+			return dev_err_probe(dev, ret, "polling setup failed\n");
+		input_set_poll_interval(input, 15);
+	}
 
 	ret = input_register_device(input);
 	if (ret)
 		return dev_err_probe(dev, ret, "input registration failed\n");
 
+	if (use_irq && client->irq > 0) {
+		/* trigger type from the DT (vendor: falling edge) */
+		ret = devm_request_threaded_irq(dev, client->irq, NULL,
+						nvt36xxx_irq, IRQF_ONESHOT,
+						"nt36772-ts", data);
+		if (ret)
+			return dev_err_probe(dev, ret, "irq %d request failed\n",
+					     client->irq);
+	}
+
 	/* Dual-boot handoff: we leave the chip running (firmware live, events
 	 * latched at 0x01). The Android vendor driver reboots it at probe. */
-	dev_info(dev, "NT36772 ready: fw 0x%02x pid 0x%04x, %ux%u raw, "
-		 "polling 15ms\n",
-		 data->fw_version, data->pid, data->raw_x_max, data->raw_y_max);
+	if (use_irq && client->irq > 0)
+		dev_info(dev, "NT36772 ready: fw 0x%02x pid 0x%04x, %ux%u raw, irq %d\n",
+			 data->fw_version, data->pid, data->raw_x_max,
+			 data->raw_y_max, client->irq);
+	else
+		dev_info(dev, "NT36772 ready: fw 0x%02x pid 0x%04x, %ux%u raw, "
+			 "polling 15ms\n",
+			 data->fw_version, data->pid, data->raw_x_max, data->raw_y_max);
 	return 0;
 }
 
@@ -523,5 +557,5 @@ static struct i2c_driver nvt36xxx_driver = {
 };
 module_i2c_driver(nvt36xxx_driver);
 
-MODULE_DESCRIPTION("Novatek NT36772 touchscreen driver (Gemini PDA, polled)");
+MODULE_DESCRIPTION("Novatek NT36772 touchscreen driver (Gemini PDA)");
 MODULE_LICENSE("GPL");
