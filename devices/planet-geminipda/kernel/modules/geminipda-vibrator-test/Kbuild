@@ -1,0 +1,6 @@
+# Module-only vibrator test for the flashed 6.6.157 kernel (built by
+# ./default.nix: nix build .#packages.aarch64-linux.geminipda-vibrator-test).
+# ff-memless.c / regulator-haptic.c are copied unmodified from the kernel
+# tree at build time (CONFIG_INPUT_FF_MEMLESS / _REGULATOR_HAPTIC are off
+# in the flashed kernel).
+obj-m := ff-memless.o regulator-haptic.o mt6351-vibr-test.o

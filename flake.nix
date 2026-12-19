@@ -333,6 +333,11 @@
         mt6351-gauge = eval.pkgs.callPackage ./devices/planet-geminipda/kernel/modules/mt6351-gauge {
           kernel = eval.pkgs.callPackage ./devices/planet-geminipda/kernel { };
         };
+        # Vibrator, module-only test for the flashed kernel: VIBR LDO +
+        # regulator-haptic + ff-memless (docs/geminipda-vibrator.md). Light build.
+        geminipda-vibrator-test = eval.pkgs.callPackage ./devices/planet-geminipda/kernel/modules/geminipda-vibrator-test {
+          kernel = eval.pkgs.callPackage ./devices/planet-geminipda/kernel { };
+        };
       };
 
       # x86_64 host builds of the Rust apps — the nested dev loop runs on
