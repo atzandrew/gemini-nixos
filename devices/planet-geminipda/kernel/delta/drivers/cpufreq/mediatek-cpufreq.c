@@ -519,7 +519,8 @@ opp_table:
 	if (ret)
 		goto out_disable_mux_clock;
 
-	if (info->soc_data->ccifreq_supported) {
+	/* Gemini PDA: a fixed-voltage cluster (A72) has no Vproc to remember */
+	if (info->soc_data->ccifreq_supported && info->proc_reg) {
 		info->vproc_on_boot = regulator_get_voltage(info->proc_reg);
 		if (info->vproc_on_boot < 0) {
 			ret = info->vproc_on_boot;
@@ -782,7 +783,11 @@ static const struct mtk_cpufreq_platform_data mt6797_platform_data = {
 	.proc_max_volt = 1200000,
 	.sram_min_volt = 1000000,
 	.sram_max_volt = 1200000,
-	.ccifreq_supported = false,
+	/*
+	 * The CCI (mtk-cci-devfreq, passive on cpufreq) shares VPROC1: until
+	 * it is bound, never go below the boot voltage (mainline behaviour).
+	 */
+	.ccifreq_supported = true,
 };
 
 static const struct mtk_cpufreq_platform_data mt7622_platform_data = {
