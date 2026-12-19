@@ -514,8 +514,8 @@
  *    rails are switched on/off ONLY by mt6797-cl2-power around CPU_ON and
  *    the last-A72 kill (vendor cpu_power_on_buck / cpu_power_off_buck);
  *    mediatek-cpufreq only sets their voltages. Vendor SB-0119 voltages
- *    (not floored: VPROC2 is not shared with the CCI). 845..1495 MHz are
- *    normal OPPs; 1677..2587 MHz are turbo (off until cpufreq boost).
+ *    (not floored: VPROC2 is not shared with the CCI). 845..2587 MHz are
+ *    all normal OPPs, as the vendor runs them.
  *    338/676 need CKDIV / posdiv /4 through ATF (untested): disabled.
  */
 &cpu0 {
@@ -753,9 +753,9 @@
 	 * 2522/2392, mt_cpufreq.c is_tt_segment), vendor VPROC2 voltages.
 	 * required-opps: vendor CCI target = max(LL, L, B) / 2 -> the smallest
 	 * CCI point >= half the A72 rate, capped at the top CCI point.
-	 * 845..1495 MHz (vendor idx 13..9) are normal OPPs; idx 8..0
-	 * (1677..2587 MHz) carry turbo-mode: off until cpufreq boost, then
-	 * raised one step at a time with scaling_max_freq. 338/676 (idx 15/14)
+	 * 845..2587 MHz (vendor idx 13..0) are all normal OPPs, as the vendor
+	 * runs them; above ~2.3 GHz one loaded A72 reaches 80 C in seconds, so
+	 * the soc-thermal 85 C passive trip throttles it. 338/676 (idx 15/14)
 	 * stay disabled (CKDIV / posdiv /4 through ATF untested).
 	 */
 	cluster2_opp: opp-table-cluster2 {
@@ -803,68 +803,59 @@
 			clock-latency-ns = <500000>;
 			opp-microvolt = <1000000>;
 		};
-		opp-1677000000 {	/* SB0119 idx 8, turbo: off until cpufreq boost */
+		opp-1677000000 {	/* SB0119 idx 8 */
 			opp-hz = /bits/ 64 <1677000000>;
 			required-opps = <&cci_opp5>;
 			opp-microvolt = <1040000>;
 			clock-latency-ns = <500000>;
-			turbo-mode;
 		};
-		opp-1885000000 {	/* SB0119 idx 7, turbo: off until cpufreq boost */
+		opp-1885000000 {	/* SB0119 idx 7 */
 			opp-hz = /bits/ 64 <1885000000>;
 			required-opps = <&cci_opp1>;
 			opp-microvolt = <1080000>;
 			clock-latency-ns = <500000>;
-			turbo-mode;
 		};
-		opp-2093000000 {	/* SB0119 idx 6, turbo: off until cpufreq boost */
+		opp-2093000000 {	/* SB0119 idx 6 */
 			opp-hz = /bits/ 64 <2093000000>;
 			required-opps = <&cci_opp0>;
 			opp-microvolt = <1110000>;
 			clock-latency-ns = <500000>;
-			turbo-mode;
 		};
-		opp-2158000000 {	/* SB0119 idx 5, turbo: off until cpufreq boost */
+		opp-2158000000 {	/* SB0119 idx 5 */
 			opp-hz = /bits/ 64 <2158000000>;
 			required-opps = <&cci_opp0>;
 			opp-microvolt = <1130000>;
 			clock-latency-ns = <500000>;
-			turbo-mode;
 		};
-		opp-2223000000 {	/* SB0119 idx 4, turbo: off until cpufreq boost */
+		opp-2223000000 {	/* SB0119 idx 4 */
 			opp-hz = /bits/ 64 <2223000000>;
 			required-opps = <&cci_opp0>;
 			opp-microvolt = <1140000>;
 			clock-latency-ns = <500000>;
-			turbo-mode;
 		};
-		opp-2262000000 {	/* SB0119 idx 3, turbo: off until cpufreq boost */
+		opp-2262000000 {	/* SB0119 idx 3 */
 			opp-hz = /bits/ 64 <2262000000>;
 			required-opps = <&cci_opp0>;
 			opp-microvolt = <1150000>;
 			clock-latency-ns = <500000>;
-			turbo-mode;
 		};
-		opp-2327000000 {	/* SB0119 idx 2, turbo: off until cpufreq boost */
+		opp-2327000000 {	/* SB0119 idx 2 */
 			opp-hz = /bits/ 64 <2327000000>;
 			required-opps = <&cci_opp0>;
 			opp-microvolt = <1160000>;
 			clock-latency-ns = <500000>;
-			turbo-mode;
 		};
-		opp-2431000000 {	/* SB0119 TT idx 1, turbo: off until cpufreq boost */
+		opp-2431000000 {	/* SB0119 TT idx 1 */
 			opp-hz = /bits/ 64 <2431000000>;
 			required-opps = <&cci_opp0>;
 			opp-microvolt = <1170000>;
 			clock-latency-ns = <500000>;
-			turbo-mode;
 		};
-		opp-2587000000 {	/* SB0119 TT idx 0, turbo: off until cpufreq boost */
+		opp-2587000000 {	/* SB0119 TT idx 0 */
 			opp-hz = /bits/ 64 <2587000000>;
 			required-opps = <&cci_opp0>;
 			opp-microvolt = <1200000>;
 			clock-latency-ns = <500000>;
-			turbo-mode;
 		};
 	};
 
@@ -2536,7 +2527,12 @@
 	thermal-zones {
 		soc_thermal: soc-thermal {
 			polling-delay-passive = <250>;
-			polling-delay = <1000>;
+			/*
+			 * 250 ms, not 1000: one A72 at 2587 MHz heats this sensor by
+			 * ~25 C in 1 s, and the boot load went from below the 85 C
+			 * passive trip to the 105 C critical trip between two polls.
+			 */
+			polling-delay = <250>;
 			thermal-sensors = <&thermal>;
 
 			trips {

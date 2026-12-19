@@ -947,4 +947,14 @@ config INPUT_GEMINI_LID_KBD
 	  keyboard while SW_LID is set, as the vendor aw9523 keyboard driver
 	  does on its hall-sensor "cover closed" event.
 
+config INPUT_GEMINI_BOOST
+	tristate "Gemini PDA: stock-style CPU/GPU boost on user input"
+	depends on CPU_FREQ && PM_DEVFREQ
+	help
+	  Raises the CPU cluster and GPU frequency floors for a short time
+	  after a touch or key press, as the stock MTK power HAL did on app
+	  launch and activity switch (powerscntbl.cfg), and the L cluster to
+	  the stock interactive hispeed while a finger moves. Maximum caps
+	  from DLPT and thermal still win.
+
 endif
